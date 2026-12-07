@@ -10,7 +10,8 @@ import { searchKb } from "./kb.js";
 import { allowedNumbers, contactsFor, IA_TOPICS } from "./ia.js";
 import { enqueue, layout, recipients } from "./mail.js";
 
-const EVO = (process.env.EVOLUTION_URL || "http://evolution:8080").replace(/\/$/, "");
+const EVO = (process.env.EVOLUTION_URL || "http://detecta-rede-evolution-1:8080").replace(/\/$/, "");
+const APP_URL = (process.env.APP_INTERNAL_URL || "http://detecta-rede-app-1:3000").replace(/\/$/, "");
 const EVO_KEY = process.env.EVOLUTION_KEY || "";
 const GROQ_KEY = process.env.GROQ_API_KEY || "";
 const GROQ_MODEL = process.env.GROQ_MODEL || "llama-3.3-70b-versatile";
@@ -217,7 +218,7 @@ route("GET", "/wa/status", async (ctx) => {
 route("POST", "/wa/connect", async (ctx) => {
   onlyHQ(ctx, true);
   const st = await state();
-  const hook = { enabled: true, url: `http://app:3000/api/wa/webhook?token=${HOOK_TOKEN}`, byEvents: false, base64: false, events: ["MESSAGES_UPSERT", "CONNECTION_UPDATE"] };
+  const hook = { enabled: true, url: `${APP_URL}/api/wa/webhook?token=${HOOK_TOKEN}`, byEvents: false, base64: false, events: ["MESSAGES_UPSERT", "CONNECTION_UPDATE"] };
   if (st === "none") await evo("/instance/create", "POST", { instanceName: INSTANCE, integration: "WHATSAPP-BAILEYS", qrcode: true, groupsIgnore: true, alwaysOnline: false, readMessages: true, webhook: hook });
   else await evo(`/webhook/set/${INSTANCE}`, "POST", { webhook: hook }).catch(e => console.error("wa webhook", e.message));
   if (st === "open") return { state: "open" };

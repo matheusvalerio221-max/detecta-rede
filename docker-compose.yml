@@ -10,7 +10,9 @@ services:
       DATA_DIR: /data
       SITE_URL: ${SITE_URL:-}
       PORT: 3000
-      EVOLUTION_URL: http://evolution:8080
+      # nomes exclusivos: outros projetos da VPS também têm um serviço chamado "evolution" nesta rede
+      EVOLUTION_URL: http://detecta-rede-evolution-1:8080
+      APP_INTERNAL_URL: http://detecta-rede-app-1:3000
       EVOLUTION_KEY: ${EVOLUTION_KEY:-}
       GROQ_API_KEY: ${GROQ_API_KEY:-}
     volumes:
@@ -22,7 +24,7 @@ services:
     restart: unless-stopped
     depends_on: [evodb]
     environment:
-      SERVER_URL: http://evolution:8080
+      SERVER_URL: http://detecta-rede-evolution-1:8080
       AUTHENTICATION_API_KEY: ${EVOLUTION_KEY:-defina-no-env}
       AUTHENTICATION_EXPOSE_IN_FETCH_INSTANCES: "false"
       DEL_INSTANCE: "false"
