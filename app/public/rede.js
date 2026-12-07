@@ -144,9 +144,13 @@ views.aval = async () => {
     body.querySelectorAll("[data-copy]").forEach(b => b.onclick = e => { e.stopPropagation(); copyText(`${location.origin}/f/${b.dataset.copy}`, "Link copiado"); });
   }
   if (sub === "forms" && isNet()) {
-    body.innerHTML = `<div class="forms">${forms.map(f => `<button class="card fcard" data-form="${f.id}"><span class="fnum">${f.ord}</span><div><b>${esc(f.name)}</b><small>${f.items.length} itens · ${f.items.filter(i => i.critical).length} críticos · ${{ unidade: "uma por unidade", veiculo: "uma por veículo", colaborador: "uma por colaborador" }[f.per]}</small><small>${esc(f.frequency || "")}</small></div>${f.active ? "" : '<span class="pill n">inativo</span>'}</button>`).join("")}</div>
+    body.innerHTML = `<div class="row" style="margin-bottom:12px"><button class="btn p" id="fNew">${IC.plus} Novo formulário</button><span class="small muted">Clique em um formulário para editar as perguntas: texto, tipo de resposta, foto ou documento, validade e item crítico.</span></div><div class="forms">${forms.map(f => `<button class="card fcard" data-form="${f.id}"><span class="fnum">${f.ord}</span><div><b>${esc(f.name)}</b><small>${f.items.length} itens · ${f.items.filter(i => i.critical).length} críticos · ${{ unidade: "uma por unidade", veiculo: "uma por veículo", colaborador: "uma por colaborador" }[f.per]}</small><small>${esc(f.frequency || "")}</small></div>${f.active ? "" : '<span class="pill n">inativo</span>'}</button>`).join("")}</div>
       <p class="small muted" style="margin-top:12px">Nota de cada formulário = % de Sim sobre os itens aplicáveis. Item crítico com Não reprova o formulário e abre plano de ação. Foto pedida é tirada pela câmera, com data, hora e localização.</p>`;
     body.querySelectorAll("[data-form]").forEach(b => b.onclick = () => formEditor(forms.find(f => f.id === +b.dataset.form)));
+    $("#fNew").onclick = () => modal("Novo formulário", `<div class="fg"><div><label class="f">Nome</label><input class="in" name="name" required placeholder="Ex.: Uniforme da equipe"></div>
+      <div class="grid g2"><div><label class="f">Uma ficha por</label><select class="in" name="per"><option value="unidade">Unidade</option><option value="veiculo">Veículo</option><option value="colaborador">Colaborador</option></select></div><div><label class="f">Quando enviar</label><input class="in" name="frequency" placeholder="Ex.: Todo trimestre"></div></div>
+      <div><label class="f">Orientação para o franqueado</label><textarea class="in" name="description" rows="2"></textarea></div></div>`,
+      async o => { const f = await api("/aval/forms", { method: "POST", body: o }); toast("Formulário criado. Agora inclua as perguntas."); const all = await api("/aval/forms"); formEditor(all.find(x => x.id === f.id)); loadView(); }, "Criar e incluir perguntas");
   }
   if (sub === "val" && isNet()) body.innerHTML = `<div class="card">${validHtml(await api("/aval/validades?days=90"), true)}<p class="small muted">Mostra as validades lançadas nos formulários (licenças, CNH, ASO, seguro, extintor) que vencem nos próximos 90 dias.</p></div>`;
   const nb = () => newAval(forms, units);
@@ -158,7 +162,7 @@ function newAval(forms, units) {
   const bg = modal("Nova avaliação", `<div class="fg">
     <div class="grid g2"><div><label class="f">Unidade</label><select class="in" name="unit_id" required><option value="">Escolha…</option>${opt(units.filter(u => !u.is_hq && u.status !== "inativa"), "")}</select></div>
     <div><label class="f">Referência</label><input class="in" name="period" value="${quarter()}"></div></div>
-    <div><label class="f">Formulários</label><div class="fpick">${act.map(f => `<label class="fp"><input type="checkbox" name="f" value="${f.id}" checked><span class="fnum">${f.ord}</span><span><b>${esc(f.name)}</b><small>${f.items.length} itens · ${esc(f.frequency || "")}</small></span></label>`).join("")}</div>
+    <div><label class="f">Formulários</label><div class="fpick">${act.map(f => `<label class="fp"><input type="checkbox" name="f" value="${f.id}" checked><span class="fnum">${f.ord}</span><span style="flex:1"><b>${esc(f.name)}</b><small>${f.items.length} itens · ${esc(f.frequency || "")}</small></span><button type="button" class="linkbtn small" data-edf="${f.id}" title="Editar as perguntas deste formulário">Editar</button></label>`).join("")}</div>
       <div class="row small" style="margin-top:6px"><button type="button" class="linkbtn" data-all="1">Marcar todos</button><button type="button" class="linkbtn" data-all="0">Desmarcar</button></div></div>
     <div class="grid g2"><div><label class="f">Prazo para responder</label><select class="in" name="due_days"><option value="7">7 dias</option><option value="3">3 dias</option><option value="15">15 dias</option><option value="30">30 dias</option></select></div>
     <div><label class="f">Recado para o franqueado (opcional)</label><input class="in" name="note" placeholder="Ex.: atenção ao armazém"></div></div>
@@ -170,6 +174,7 @@ function newAval(forms, units) {
       shareModal(r, unit); state.avalTab = "list"; loadView();
     }, "Criar e gerar link");
   bg.querySelectorAll("[data-all]").forEach(b => b.onclick = () => bg.querySelectorAll("[name=f]").forEach(c => c.checked = b.dataset.all === "1"));
+  bg.querySelectorAll("[data-edf]").forEach(b => b.onclick = e => { e.preventDefault(); e.stopPropagation(); formEditor(act.find(f => f.id === +b.dataset.edf)); });
 }
 function shareModal(r, unit) {
   const msg = `Olá! A franqueadora Detecta enviou a avaliação ${r.period || "da unidade"} da ${r.unit_name}. Abra no celular, marque cada item e tire as fotos na hora (não precisa instalar nada). Prazo: ${dday(r.due_at)}.\n\n${r.link}`;
@@ -253,7 +258,7 @@ function evFig(f, it = {}) {
 function formEditor(f) {
   const its = f.items.map(i => ({ ...i }));
   const row = (it, i) => `<tr data-i="${i}"><td class="num">${i + 1}</td><td><input class="in" name="text" value="${esc(it.text || "")}" style="min-width:240px"><input class="in small" name="hint" value="${esc(it.hint || "")}" placeholder="Dica para o franqueado (opcional)" style="margin-top:4px;min-height:32px"></td>
-    <td><select class="in" name="answer">${[["simnao", "Sim / Não"], ["texto", "Texto"], ["data", "Data"], ["assinatura", "Assinatura"]].map(([k, n]) => `<option value="${k}" ${it.answer === k ? "selected" : ""}>${n}</option>`).join("")}</select></td>
+    <td><select class="in" name="answer" style="min-width:120px">${[["simnao", "Sim / Não"], ["texto", "Texto"], ["data", "Data"], ["assinatura", "Assinatura"]].map(([k, n]) => `<option value="${k}" ${it.answer === k ? "selected" : ""}>${n}</option>`).join("")}</select></td>
     <td><select class="in" name="evidence">${[["foto", "Foto"], ["documento", "Documento"], ["nenhuma", "Nenhuma"]].map(([k, n]) => `<option value="${k}" ${it.evidence === k ? "selected" : ""}>${n}</option>`).join("")}</select></td>
     <td style="text-align:center"><input type="checkbox" name="needs_validity" ${it.needs_validity ? "checked" : ""}></td><td style="text-align:center"><input type="checkbox" name="critical" ${it.critical ? "checked" : ""}></td>
     <td class="nw"><button type="button" class="btn s" data-up aria-label="Subir">${IC.up}</button><button type="button" class="btn s" data-del aria-label="Remover">${IC.x}</button></td></tr>`;
@@ -288,22 +293,29 @@ views.gest = async () => {
   }
   const pl = cfg.pilares;
   $("#view").innerHTML = `<div class="hd"><div><div class="eyebrow">Manual de Gestão</div><h2>Nota mensal das unidades</h2><p>Lance a nota de 0 a 100 em cada pilar. O sistema calcula a nota final pelos pesos e define o nível. O pilar Padrão sugere a nota da última avaliação fechada.</p></div>
-    <div class="act"><input class="in" type="month" id="gMonth" value="${m}" style="width:auto">${can("security", 2) ? `<button class="btn" id="gCfg">Pilares e níveis</button>` : ""}</div></div>
-    <div class="card" style="padding:0;overflow:hidden"><div class="tw"><table class="gtab"><tr><th>Unidade</th>${pl.map(p => `<th title="${esc(p.desc || "")}">${esc(p.name)}<br><span class="muted" style="text-transform:none;letter-spacing:0">peso ${p.weight}</span></th>`).join("")}<th>Nota</th><th>Nível</th><th></th></tr>
-      ${g.rows.map(r => `<tr data-u="${r.unit_id}"><td><b>${esc(r.unit_name)}</b>${r.prev != null ? `<div class="small muted">mês anterior ${nf(r.prev)}</div>` : ""}</td>
-        ${pl.map(p => `<td><input class="in num sc" type="number" min="0" max="100" step="1" name="${p.key}" value="${r.scores[p.key] ?? ""}" ${g.can_edit ? "" : "disabled"} placeholder="${p.key === "p5" && r.padrao_sugerido != null ? nf(r.padrao_sugerido) : ""}">${p.key === "p5" && r.padrao_sugerido != null ? `<button type="button" class="linkbtn small" data-sug="${r.padrao_sugerido}">usar ${nf(r.padrao_sugerido)}</button>` : ""}</td>`).join("")}
-        <td><b class="gn">${nf(r.nota)}</b></td><td class="gl">${lvl(r.nivel)}</td>
-        <td class="nw">${g.can_edit ? `<button class="btn s" data-obs title="Observação">${IC.text}</button><button class="btn s p" data-save>Salvar</button>` : ""}</td></tr>`).join("")}</table></div></div>
-    <p class="small muted" style="margin-top:10px">Faixas: Diamante ≥ ${cfg.niveis.diamante} · Ouro ≥ ${cfg.niveis.ouro} · Prata ≥ ${cfg.niveis.prata} · abaixo disso, Atenção. Pilar em branco não entra na conta.</p>`;
-  $("#gMonth").onchange = e => { state.gestMonth = e.target.value; loadView(); };
+    <div class="act"><input class="in" type="month" id="gMonth" value="${m}" style="width:auto">${can("security", 2) ? `<button class="btn" id="gCfg">Pilares e níveis</button>` : ""}${g.can_edit ? `<button class="btn p" id="gSave" disabled>${IC.check} Salvar notas</button>` : ""}</div></div>
+    <div class="card" style="padding:6px 8px"><div class="tw"><table class="gtab fit"><colgroup><col style="width:21%">${pl.map(() => `<col style="width:${(57 / pl.length).toFixed(2)}%">`).join("")}<col style="width:9%"><col style="width:13%"></colgroup>
+      <tr><th>Unidade</th>${pl.map(p => `<th title="${esc(p.desc || "")}">${esc(p.name)}<span class="pw">peso ${p.weight}</span></th>`).join("")}<th>Nota</th><th>Nível</th></tr>
+      ${g.rows.map(r => `<tr data-u="${r.unit_id}"><td><div class="gu"><div style="min-width:0"><b class="ell" title="${esc(r.unit_name)}">${esc(r.unit_name)}</b><span class="small muted">${r.prev != null ? `mês anterior ${nf(r.prev)}` : "sem nota anterior"}</span></div>${g.can_edit ? `<button type="button" class="obsb ${r.obs ? "has" : ""}" data-obs title="${r.obs ? "Observação: " + esc(r.obs) : "Adicionar observação para o franqueado"}">${IC.text}</button>` : ""}</div></td>
+        ${pl.map(p => `<td><input class="in num sc" type="number" min="0" max="100" step="1" name="${p.key}" value="${r.scores[p.key] ?? ""}" ${g.can_edit ? "" : "disabled"} placeholder="${p.key === "p5" && r.padrao_sugerido != null ? nf(r.padrao_sugerido) : "–"}">${p.key === "p5" && r.padrao_sugerido != null && g.can_edit ? `<button type="button" class="linkbtn small" data-sug="${r.padrao_sugerido}">usar ${nf(r.padrao_sugerido)}</button>` : ""}</td>`).join("")}
+        <td><b class="gn">${nf(r.nota)}</b></td><td class="gl">${lvl(r.nivel)}</td></tr>`).join("")}</table></div></div>
+    <p class="small muted" style="margin-top:10px">Digite as notas de quantas unidades quiser e clique em <b>Salvar notas</b>. Linhas em amarelo ainda não foram salvas. Faixas: Diamante ≥ ${cfg.niveis.diamante} · Ouro ≥ ${cfg.niveis.ouro} · Prata ≥ ${cfg.niveis.prata} · abaixo disso, Atenção. Pilar em branco não entra na conta.</p>`;
+  $("#gMonth").onchange = e => { if ($("#view").querySelector("tr.dirty") && !confirm("Há notas não salvas. Trocar de mês mesmo assim?")) { e.target.value = m; return; } state.gestMonth = e.target.value; loadView(); };
   const calc = tr => { let s = 0, w = 0; pl.forEach(p => { const v = tr.querySelector(`[name=${p.key}]`).value; if (v !== "") { s += Math.min(100, Math.max(0, +v)) * p.weight; w += p.weight; } }); return w ? Math.round(s / w * 10) / 10 : null; };
+  const obsMap = {}; const sb = $("#gSave");
+  const mark = tr => { tr.classList.add("dirty"); if (sb) { sb.disabled = false; const n = $("#view").querySelectorAll("tr.dirty").length; sb.innerHTML = `${IC.check} Salvar notas (${n})`; } };
   $("#view").querySelectorAll("tr[data-u]").forEach(tr => {
-    const r = g.rows.find(x => x.unit_id === +tr.dataset.u); let obs = r.obs || "";
-    tr.querySelectorAll(".sc").forEach(i => i.oninput = () => { const v = calc(tr); tr.querySelector(".gn").textContent = nf(v); tr.querySelector(".gl").innerHTML = lvl(nivelJs(v, cfg)); tr.classList.add("dirty"); });
+    const r = g.rows.find(x => x.unit_id === +tr.dataset.u); obsMap[r.unit_id] = r.obs || "";
+    tr.querySelectorAll(".sc").forEach(i => i.oninput = () => { const v = calc(tr); tr.querySelector(".gn").textContent = nf(v); tr.querySelector(".gl").innerHTML = lvl(nivelJs(v, cfg)); mark(tr); });
     tr.querySelector("[data-sug]")?.addEventListener("click", e => { const i = tr.querySelector("[name=p5]"); i.value = Math.round(+e.target.dataset.sug); i.oninput(); });
-    const ob = tr.querySelector("[data-obs]"); if (ob) ob.onclick = () => { const v = prompt(`Observação para ${r.unit_name} (aparece para o franqueado):`, obs); if (v !== null) { obs = v; tr.classList.add("dirty"); } };
-    const sv = tr.querySelector("[data-save]"); if (sv) sv.onclick = async () => { const scores = {}; pl.forEach(p => scores[p.key] = tr.querySelector(`[name=${p.key}]`).value); const x = await api(`/gestao/${r.unit_id}/${m}`, { method: "PUT", body: { scores, obs } }); tr.classList.remove("dirty"); toast(`${r.unit_name}: ${nf(x.nota)} · ${LV[x.nivel] || "sem nota"}`); };
+    const ob = tr.querySelector("[data-obs]"); if (ob) ob.onclick = () => { const v = prompt(`Observação para ${r.unit_name} (aparece para o franqueado):`, obsMap[r.unit_id]); if (v !== null) { obsMap[r.unit_id] = v; ob.classList.toggle("has", !!v.trim()); ob.title = v.trim() ? "Observação: " + v : "Adicionar observação para o franqueado"; mark(tr); } };
   });
+  if (sb) sb.onclick = async () => {
+    const rows = [...$("#view").querySelectorAll("tr.dirty")]; sb.disabled = true; let ok = 0;
+    for (const tr of rows) { const uid = +tr.dataset.u; const scores = {}; pl.forEach(p => scores[p.key] = tr.querySelector(`[name=${p.key}]`).value);
+      try { await api(`/gestao/${uid}/${m}`, { method: "PUT", body: { scores, obs: obsMap[uid] } }); tr.classList.remove("dirty"); ok++; } catch {} }
+    sb.innerHTML = `${IC.check} Salvar notas`; sb.disabled = !$("#view").querySelector("tr.dirty"); if (ok) toast(`${ok} unidade${ok > 1 ? "s" : ""} salva${ok > 1 ? "s" : ""}`);
+  };
   const cb = $("#gCfg"); if (cb) cb.onclick = () => cfgModal(cfg);
 };
 const histChart = (h, cfg) => h.length ? `<div class="hc">${h.map(x => `<div class="hb"><span class="hv">${nf(x.nota)}</span><i class="${tone(x.nota)}" style="height:${Math.max(4, x.nota || 0)}%"></i><small>${new Date(x.month + "-15T12:00").toLocaleDateString("pt-BR", { month: "short" }).replace(".", "")}</small></div>`).join("")}</div>` : '<div class="empty small">Sem histórico ainda.</div>';

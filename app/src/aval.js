@@ -171,6 +171,16 @@ route("GET", "/aval/forms", (ctx) => {
   const items = all("select * from aval_items where active=1 order by ord, id");
   return forms.map(f => ({ ...f, items: items.filter(i => i.form_id === f.id) }));
 });
+route("POST", "/aval/forms", (ctx) => { // novo formulário (franqueadora)
+  onlyHQ(ctx); const b = ctx.body; if (!b.name?.trim()) bad("Informe o nome do formulário.");
+  const per = ["unidade", "veiculo", "colaborador"].includes(b.per) ? b.per : "unidade";
+  const ord = (get("select max(ord) m from aval_forms").m || 0) + 1;
+  const id = run("insert into aval_forms(code,ord,name,description,per,subject_label,frequency) values(?,?,?,?,?,?,?)", "custom-" + Date.now(), ord, b.name.trim(), b.description || null, per,
+    per === "veiculo" ? "Placa do veículo" : per === "colaborador" ? "Nome do colaborador" : null, b.frequency || null).lastInsertRowid;
+  run("insert into aval_items(form_id,ord,text,answer,evidence) values(?,1,?,'simnao','foto')", id, "Primeiro item (edite este texto)");
+  log(ctx.user.id, null, "avaliacao", `Formulário de avaliação criado: ${b.name.trim()}`);
+  return get("select * from aval_forms where id=?", id);
+});
 route("PUT", "/aval/forms/:id", (ctx) => { // edição dos itens de um formulário (franqueadora)
   onlyHQ(ctx); const f = get("select * from aval_forms where id=?", ctx.params.id); if (!f) throw new HttpError(404, "Formulário não encontrado.");
   const b = ctx.body; if (!b.name?.trim()) bad("Informe o nome do formulário.");

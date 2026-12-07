@@ -86,18 +86,25 @@ async function loadView() { try { await views[state.view](); } catch (e) { $("#v
 
 /* ---------- Colunas redimensionáveis (arraste a borda do cabeçalho; duplo clique = automático; largura salva no navegador) ---------- */
 function resizableTables(root, key) {
+  // arrastar a divisória troca largura entre a coluna e a vizinha: a tabela nunca passa da tela
   root.querySelectorAll("table").forEach((tbl, ti) => {
-    const ths = [...tbl.querySelectorAll("tr:first-child th")]; if (!ths.length || tbl.dataset.rz) return; tbl.dataset.rz = "1";
-    const sk = `rz:${key}:${ti}:${ths.length}`; let saved = {}; try { saved = JSON.parse(localStorage.getItem(sk) || "{}"); } catch {}
-    const apply = (i, w) => { const th = ths[i]; const cells = [...tbl.querySelectorAll(`tr > :nth-child(${i + 1})`)]; if (w) { th.style.width = th.style.minWidth = w + "px"; cells.forEach(c => c.classList.add("nw")); } else { th.style.width = th.style.minWidth = ""; cells.forEach(c => c.classList.remove("nw")); } };
+    const ths = [...tbl.querySelectorAll("tr:first-child th")]; if (ths.length < 2 || tbl.dataset.rz) return; tbl.dataset.rz = "1";
+    const sk = `rz3:${key}:${ti}:${ths.length}`; let saved = null; try { saved = JSON.parse(localStorage.getItem(sk) || "null"); } catch {}
+    let cols = [...tbl.querySelectorAll("colgroup col")]; cols.forEach(c => c.dataset.w = c.style.width); if (tbl.classList.contains("fit")) tbl.dataset.fixed = "1";
+    if (cols.length !== ths.length) { tbl.querySelector("colgroup")?.remove(); const cg = document.createElement("colgroup"); ths.forEach(() => cg.appendChild(document.createElement("col"))); tbl.prepend(cg); cols = [...cg.children]; }
+    const setPct = arr => arr.forEach((p, i) => { cols[i].style.width = p + "%"; });
+    if (Array.isArray(saved) && saved.length === ths.length) { setPct(saved); tbl.classList.add("fit"); }
+    const save = () => { const t = tbl.getBoundingClientRect().width; const arr = ths.map(th => Math.round(th.getBoundingClientRect().width / t * 1000) / 10); try { localStorage.setItem(sk, JSON.stringify(arr)); } catch {} };
     ths.forEach((th, i) => {
-      th.classList.add("rzh"); const h = document.createElement("span"); h.className = "rz"; h.title = "Arraste para ajustar a largura da coluna (duplo clique volta ao automático)"; th.appendChild(h);
-      if (saved[i]) apply(i, saved[i]);
-      h.addEventListener("dblclick", e => { e.stopPropagation(); delete saved[i]; apply(i, 0); try { localStorage.setItem(sk, JSON.stringify(saved)); } catch {} });
+      if (i === ths.length - 1) return; th.classList.add("rzh");
+      const h = document.createElement("span"); h.className = "rz"; h.title = "Arraste para ajustar a largura (duplo clique volta ao padrão)"; th.appendChild(h);
+      h.addEventListener("dblclick", e => { e.stopPropagation(); cols.forEach((c, k) => c.style.width = c.dataset.w || ""); if (!tbl.dataset.fixed) tbl.classList.remove("fit"); try { localStorage.removeItem(sk); } catch {} });
       h.addEventListener("mousedown", e => {
-        e.preventDefault(); e.stopPropagation(); const x0 = e.clientX, w0 = th.getBoundingClientRect().width; document.body.classList.add("rz-on");
-        const mv = ev => apply(i, Math.max(50, Math.round(w0 + ev.clientX - x0)));
-        const up = () => { document.removeEventListener("mousemove", mv); document.removeEventListener("mouseup", up); document.body.classList.remove("rz-on"); saved[i] = parseInt(th.style.width, 10) || 0; try { localStorage.setItem(sk, JSON.stringify(saved)); } catch {} };
+        e.preventDefault(); e.stopPropagation(); document.body.classList.add("rz-on");
+        const t = tbl.getBoundingClientRect().width, w = ths.map(x => x.getBoundingClientRect().width), x0 = e.clientX;
+        setPct(w.map(v => v / t * 100)); tbl.classList.add("fit");
+        const mv = ev => { const dx = Math.max(56 - w[i], Math.min(w[i + 1] - 56, ev.clientX - x0)); cols[i].style.width = (w[i] + dx) / t * 100 + "%"; cols[i + 1].style.width = (w[i + 1] - dx) / t * 100 + "%"; };
+        const up = () => { document.removeEventListener("mousemove", mv); document.removeEventListener("mouseup", up); document.body.classList.remove("rz-on"); save(); };
         document.addEventListener("mousemove", mv); document.addEventListener("mouseup", up);
       });
     });
@@ -202,8 +209,12 @@ views.dash = async () => {
 views.units = async () => {
   const units = await api("/units");
   $("#view").innerHTML = hd(isNet() ? "Unidades" : "Minha unidade", isNet() ? "Cadastro único da rede — a mesma base alimenta todos os módulos." : "Dados cadastrais da sua unidade. Para alterar, abra um chamado para a franqueadora.", can("units", 1) ? `<button class="btn p" id="newUnit">+ Nova unidade</button>` : "") +
-    `<div class="card"><div class="tw"><table><tr><th>Unidade</th><th>Cidade</th><th>Franqueado</th><th>Contato</th><th>Desde</th><th>Usuários</th><th title="Chamados abertos (sem resposta)">Abertos</th><th title="Chamados em andamento ou aguardando">Em andamento</th><th title="Chamados finalizados">Finalizados</th><th>Status</th></tr>
-    ${units.map(u => `<tr class="${can("units", 2) ? "rowc" : ""}" data-id="${u.id}"><td><b>${esc(u.name)}</b>${u.is_hq ? ' <span class="pill brand">matriz</span>' : ""}</td><td>${esc(u.city || "")}${u.state ? "/" + esc(u.state) : ""}</td><td>${esc(u.franchisee || "—")}</td><td class="small">${esc(u.phone || "")}<br>${esc(u.email || "")}</td><td class="num">${u.opened_at ? new Date(u.opened_at).getFullYear() : "—"}</td><td class="num">${u.users}</td><td><span class="cnt-t bad" data-tk="${u.id}|aberto">${u.t_open}</span></td><td><span class="cnt-t warn" data-tk="${u.id}|andamento">${u.t_progress}</span></td><td><span class="cnt-t ok" data-tk="${u.id}|resolvido">${u.t_done}</span></td><td>${pill(u.status)}</td></tr>`).join("")}</table></div>
+    `<div class="card" style="padding:6px 8px"><div class="tw"><table class="fit"><colgroup><col style="width:23%"><col style="width:14%"><col style="width:24%"><col style="width:7%"><col style="width:9%"><col style="width:13%"><col style="width:10%"></colgroup>
+    <tr><th>Unidade</th><th>Franqueado</th><th>Contato</th><th>Desde</th><th>Usuários</th><th title="Abertos · em andamento · finalizados">Chamados</th><th>Status</th></tr>
+    ${units.map(u => `<tr class="${can("units", 2) ? "rowc" : ""}" data-id="${u.id}"><td><b class="ell" title="${esc(u.name)}">${esc(u.name)}</b><span class="small muted">${esc(u.city || "")}${u.state ? "/" + esc(u.state) : ""}${u.is_hq ? ' · <b style="color:var(--brand-ink)">matriz</b>' : ""}</span></td>
+      <td><span class="ell2">${esc(u.franchisee || "—")}</span></td><td class="small"><span class="ell" title="${esc(u.phone || "")}">${esc(u.phone || "—")}</span><span class="ell muted" title="${esc(u.email || "")}">${esc(u.email || "")}</span></td>
+      <td class="num">${u.opened_at ? new Date(u.opened_at).getFullYear() : "—"}</td><td class="num">${u.users}</td>
+      <td><span class="tkc"><span class="cnt-t bad" data-tk="${u.id}|aberto" title="Abertos">${u.t_open}</span><span class="cnt-t warn" data-tk="${u.id}|andamento" title="Em andamento">${u.t_progress}</span><span class="cnt-t ok" data-tk="${u.id}|resolvido" title="Finalizados">${u.t_done}</span></span></td><td>${pill(u.status)}</td></tr>`).join("")}</table></div>
     <div class="small muted" style="margin-top:8px">Chamados: <span class="cnt-t bad">abertos</span> aguardam primeira resposta · <span class="cnt-t warn">em andamento</span> inclui “aguardando” · <span class="cnt-t ok">finalizados</span>. Clique em um número para ver os chamados.</div></div>`;
   $("#view").querySelectorAll("[data-tk]").forEach(el => el.onclick = e => { e.stopPropagation(); const [uid, st] = el.dataset.tk.split("|"); state.tkFilter = { unit_id: +uid, status: st, unit_name: units.find(x => x.id === +uid)?.name }; go("tk", true); });
   const form = (u = {}) => `<div class="fg"><div><label class="f">Nome</label><input class="in" name="name" value="${esc(u.name || "")}" required></div>
