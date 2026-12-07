@@ -16,25 +16,46 @@ services:
     volumes:
       - ./data:/data
 
-  # WhatsApp da Assistente (QR Code). Só na rede interna do Docker: não abre porta no servidor.
+  # WhatsApp da Assistente (QR Code). Serviços próprios, só na rede interna do Docker: não abrem porta no servidor.
   evolution:
-    image: atendai/evolution-api:v1.8.2
+    image: evoapicloud/evolution-api:v2.3.7
     restart: unless-stopped
+    depends_on: [evodb]
     environment:
       SERVER_URL: http://evolution:8080
-      AUTHENTICATION_TYPE: apikey
       AUTHENTICATION_API_KEY: ${EVOLUTION_KEY:-defina-no-env}
       AUTHENTICATION_EXPOSE_IN_FETCH_INSTANCES: "false"
       DEL_INSTANCE: "false"
+      DATABASE_ENABLED: "true"
+      DATABASE_PROVIDER: postgresql
+      DATABASE_CONNECTION_URI: postgresql://evolution:${EVOLUTION_DB_PASSWORD:-evolution-interna}@evodb:5432/evolution?schema=public
+      DATABASE_CONNECTION_CLIENT_NAME: detecta_rede
+      DATABASE_SAVE_DATA_INSTANCE: "true"
+      DATABASE_SAVE_DATA_NEW_MESSAGE: "false"
+      DATABASE_SAVE_MESSAGE_UPDATE: "false"
+      DATABASE_SAVE_DATA_CONTACTS: "false"
+      DATABASE_SAVE_DATA_CHATS: "false"
+      DATABASE_SAVE_DATA_LABELS: "false"
+      DATABASE_SAVE_DATA_HISTORIC: "false"
+      CACHE_REDIS_ENABLED: "false"
+      CACHE_LOCAL_ENABLED: "true"
       CONFIG_SESSION_PHONE_CLIENT: Detecta Rede
       CONFIG_SESSION_PHONE_NAME: Chrome
       QRCODE_LIMIT: 30
-      STORE_MESSAGES: "false"
-      STORE_CONTACTS: "false"
-      STORE_CHATS: "false"
       LOG_LEVEL: ERROR
+      LOG_BAILEYS: error
     volumes:
       - evolution_instances:/evolution/instances
+
+  evodb:
+    image: postgres:15-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: evolution
+      POSTGRES_PASSWORD: ${EVOLUTION_DB_PASSWORD:-evolution-interna}
+      POSTGRES_DB: evolution
+    volumes:
+      - evolution_db:/var/lib/postgresql/data
 
   caddy:
     image: caddy:2-alpine
@@ -52,5 +73,6 @@ services:
 
 volumes:
   evolution_instances:
+  evolution_db:
   caddydata:
   caddyconfig:

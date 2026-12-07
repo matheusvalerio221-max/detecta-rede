@@ -45,7 +45,7 @@ async function evo(path, method = "GET", body) {
 }
 export async function sendText(number, text) {
   const n = digits(number); const num = n.length <= 11 ? "55" + n : n;
-  return evo(`/message/sendText/${INSTANCE}`, "POST", { number: num, options: { delay: 900, presence: "composing" }, textMessage: { text } });
+  return evo(`/message/sendText/${INSTANCE}`, "POST", { number: num, text, delay: 900 });
 }
 async function state() { try { const j = await evo(`/instance/connectionState/${INSTANCE}`); return j?.instance?.state || j?.state || "close"; } catch (e) { return e.status === 404 ? "none" : "error:" + e.message; } }
 
@@ -193,11 +193,15 @@ route("POST", "/wa/webhook", async (ctx) => {
   const b = ctx.body || {}; const ev = String(b.event || "").toLowerCase();
   if (!ev.includes("messages.upsert") && !ev.includes("messages_upsert")) return { ok: true };
   const d = Array.isArray(b.data) ? b.data[0] : (b.data?.messages?.[0] || b.data); if (!d?.key || d.key.fromMe) return { ok: true };
-  const jid = String(d.key.remoteJid || ""); if (!jid.endsWith("@s.whatsapp.net")) return { ok: true }; // ignora grupos e status
+  // v2.3: contatos podem vir como @lid; o número real vem em remoteJidAlt / senderPn
+  let jid = String(d.key.remoteJid || "");
+  if (jid.endsWith("@lid")) jid = String(d.key.remoteJidAlt || d.key.senderPn || d.senderPn || "");
+  if (!jid.endsWith("@s.whatsapp.net")) return { ok: true }; // ignora grupos, status e contatos sem número
   const m = d.message || {}; let text = m.conversation || m.extendedTextMessage?.text || m.imageMessage?.caption || ""; let kind = "text";
   if (m.audioMessage) {
     kind = "audio";
-    try { const media = await evo(`/chat/getBase64FromMediaMessage/${INSTANCE}`, "POST", { message: { key: d.key, message: m }, convertToMp4: false }); text = await groqTranscribe(media.base64, m.audioMessage.mimetype || "audio/ogg"); }
+    try { const media = d.message?.base64 ? { base64: d.message.base64 } : await evo(`/chat/getBase64FromMediaMessage/${INSTANCE}`, "POST", { message: { key: { id: d.key.id } }, convertToMp4: false });
+      text = await groqTranscribe(media.base64, (m.audioMessage.mimetype || "audio/ogg").split(";")[0]); }
     catch (e) { console.error("wa audio", e.message); text = ""; }
   }
   handleIncoming(jid.split("@")[0], text, kind, d.pushName).catch(e => console.error("wa handle", e));
@@ -213,8 +217,9 @@ route("GET", "/wa/status", async (ctx) => {
 route("POST", "/wa/connect", async (ctx) => {
   onlyHQ(ctx, true);
   const st = await state();
-  if (st === "none") await evo("/instance/create", "POST", { instanceName: INSTANCE, qrcode: true, webhook: `http://app:3000/api/wa/webhook?token=${HOOK_TOKEN}`, webhook_by_events: false, events: ["MESSAGES_UPSERT", "CONNECTION_UPDATE"] });
-  else await evo(`/webhook/set/${INSTANCE}`, "POST", { url: `http://app:3000/api/wa/webhook?token=${HOOK_TOKEN}`, enabled: true, webhook_by_events: false, events: ["MESSAGES_UPSERT", "CONNECTION_UPDATE"] }).catch(() => {});
+  const hook = { enabled: true, url: `http://app:3000/api/wa/webhook?token=${HOOK_TOKEN}`, byEvents: false, base64: false, events: ["MESSAGES_UPSERT", "CONNECTION_UPDATE"] };
+  if (st === "none") await evo("/instance/create", "POST", { instanceName: INSTANCE, integration: "WHATSAPP-BAILEYS", qrcode: true, groupsIgnore: true, alwaysOnline: false, readMessages: true, webhook: hook });
+  else await evo(`/webhook/set/${INSTANCE}`, "POST", { webhook: hook }).catch(e => console.error("wa webhook", e.message));
   if (st === "open") return { state: "open" };
   const q = await evo(`/instance/connect/${INSTANCE}`);
   return { state: "qr", qr: q.base64 || null, code: q.pairingCode || null };
