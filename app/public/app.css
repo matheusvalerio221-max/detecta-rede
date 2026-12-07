@@ -278,8 +278,13 @@ label.f{display:block;font-size:12px;font-weight:700;color:var(--ink-2);margin-b
 
 /* colunas redimensionáveis */
 th.rzh{position:relative}
-th .rz{position:absolute;top:0;right:-4px;width:9px;height:100%;cursor:col-resize;user-select:none;z-index:1}
-th .rz:hover,body.rz-on th .rz{background:linear-gradient(to right,transparent 3px,var(--brand) 3px,var(--brand) 5px,transparent 5px)}
+th .rz{position:absolute;top:6px;bottom:6px;right:-7px;width:14px;cursor:col-resize;user-select:none;z-index:2;display:flex;justify-content:center;align-items:center}
+th .rz::before{content:"";width:3px;height:100%;min-height:22px;border-radius:3px;background:var(--line-strong);transition:background .15s,width .15s}
+th .rz::after{content:"";position:absolute;width:10px;height:18px;border-radius:4px;background:var(--surface);border:1px solid var(--line-strong);background-image:radial-gradient(var(--ink-3) 1px,transparent 1.3px);background-size:4px 4px;background-position:1px 2px;opacity:0;transition:opacity .15s}
+th:last-child .rz{right:0}
+th.rzh{padding-right:18px}
+th .rz:hover::before,body.rz-on th .rz::before{background:var(--brand);width:4px}
+th .rz:hover::after,th:hover .rz::after{opacity:1}
 body.rz-on,body.rz-on *{cursor:col-resize!important;user-select:none!important}
 table .nw{white-space:nowrap}
 

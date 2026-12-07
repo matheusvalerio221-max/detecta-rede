@@ -91,7 +91,7 @@ function resizableTables(root, key) {
     const sk = `rz:${key}:${ti}:${ths.length}`; let saved = {}; try { saved = JSON.parse(localStorage.getItem(sk) || "{}"); } catch {}
     const apply = (i, w) => { const th = ths[i]; const cells = [...tbl.querySelectorAll(`tr > :nth-child(${i + 1})`)]; if (w) { th.style.width = th.style.minWidth = w + "px"; cells.forEach(c => c.classList.add("nw")); } else { th.style.width = th.style.minWidth = ""; cells.forEach(c => c.classList.remove("nw")); } };
     ths.forEach((th, i) => {
-      th.classList.add("rzh"); const h = document.createElement("span"); h.className = "rz"; th.appendChild(h);
+      th.classList.add("rzh"); const h = document.createElement("span"); h.className = "rz"; h.title = "Arraste para ajustar a largura da coluna (duplo clique volta ao automático)"; th.appendChild(h);
       if (saved[i]) apply(i, saved[i]);
       h.addEventListener("dblclick", e => { e.stopPropagation(); delete saved[i]; apply(i, 0); try { localStorage.setItem(sk, JSON.stringify(saved)); } catch {} });
       h.addEventListener("mousedown", e => {
