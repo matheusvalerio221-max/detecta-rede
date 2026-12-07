@@ -57,7 +57,7 @@ const NAV = [
   { g: "Conhecimento", items: [["uni", "Universidade", I.uni, "university"], ["kb", "Central de Conhecimento", I.kb, "soon"], ["ia", "Assistente IA", I.ia, "soon"]] },
   { g: "Configuração", items: [["sec", "Usuários e segurança", I.sec, "users"]] },
 ];
-const NAV_SOON = ["kb", "ia"];
+const NAV_SOON = ["ia"];
 const titles = Object.fromEntries(NAV.flatMap(g => g.items.map(([k, n]) => [k, n])));
 
 /* ---------- Shell ---------- */
@@ -292,17 +292,23 @@ async function catsModal() {
 views.com = async () => {
   const [list, units] = await Promise.all([api("/comms"), can("comms", 1) ? api("/units") : Promise.resolve([])]);
   $("#view").innerHTML = hd("Comunicados", "Mensagens oficiais com confirmação de leitura: a franqueadora sabe quem leu e quando.", can("comms", 1) ? `<button class="btn p" id="newCom">+ Novo comunicado</button>` : "") +
-    `<div class="card">${list.length ? list.map(c => `<div class="post"><b>${esc(c.title)}</b><div class="m">${esc(c.author_name || "")} · ${dt(c.published_at)} · para: ${c.audience === "all" ? "toda a rede" : c.audience === "hq" ? "franqueadora" : "unidades selecionadas"}</div><p class="md" style="margin:0 0 8px">${esc(c.body)}</p>
+    `<div class="card">${list.length ? list.map(c => `<div class="post"><b>${esc(c.title)}</b><div class="m">${esc(c.author_name || "")} · ${dt(c.published_at)} · para: ${c.audience === "all" ? "toda a rede" : c.audience === "hq" ? "franqueadora" : "unidades selecionadas"}</div><p class="md" style="margin:0 0 8px">${esc(c.body)}</p>${c.files?.length ? `<div class="catt">${c.files.map(f => `<a class="btn s" href="/api/comms/${c.id}/files/${f.id}" target="_blank" rel="noopener" title="Abrir ${esc(f.filename)}">${IC.file} ${esc(f.filename)} <span class="muted">${f.size > 1048576 ? (f.size / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(f.size / 1024)) + " KB"}</span></a><a class="btn s" href="/api/comms/${c.id}/files/${f.id}?dl=1" title="Baixar">${IC.dl}</a>`).join("")}</div>` : ""}
       <div class="row" style="gap:8px">${can("comms", 2) ? `<div class="bar" style="width:160px"><i class="${c.reads >= c.target ? "ok" : ""}" style="width:${c.target ? Math.min(100, c.reads / c.target * 100) : 0}%"></i></div><span class="small num">${c.reads}/${c.target} confirmaram</span><button class="btn s" data-reads="${c.id}">Ver quem leu</button>` : ""}
       ${c.read_by_me ? `<span class="pill ok">${IC.check} Ciência confirmada</span>` : `<button class="btn p s" data-ack="${c.id}">Confirmar leitura</button>`}</div></div>`).join("") : '<div class="empty">Nenhum comunicado publicado.</div>'}</div>`;
   $("#view").onclick = async e => {
     const a = e.target.closest("[data-ack]"); if (a) { await api(`/comms/${a.dataset.ack}/ack`, { method: "POST" }); toast("Ciência registrada"); return loadView(); }
     const r = e.target.closest("[data-reads]"); if (r) { const rows = await api(`/comms/${r.dataset.reads}/reads`); modal("Confirmações de leitura", `<div class="tw"><table><tr><th>Usuário</th><th>Unidade</th><th>Leu em</th></tr>${rows.map(x => `<tr><td>${esc(x.name)}</td><td>${esc(x.unit_name || "Franqueadora")}</td><td>${x.read_at ? dt(x.read_at) : '<span class="pill warn">pendente</span>'}</td></tr>`).join("")}</table></div>`, null); }
   };
-  $("#newCom") && ($("#newCom").onclick = () => modal("Novo comunicado", `<div class="fg"><div><label class="f">Título</label><input class="in" name="title" required></div><div><label class="f">Texto</label><textarea class="in" name="body" rows="6" required></textarea></div>
+  $("#newCom") && ($("#newCom").onclick = () => { const bgc = modal("Novo comunicado", `<div class="fg"><div><label class="f">Título</label><input class="in" name="title" required></div><div><label class="f">Texto</label><textarea class="in" name="body" rows="6" required></textarea></div>
     <div><label class="f">Destinatários</label><select class="in" name="audience"><option value="all">Toda a rede</option><option value="units">Unidades selecionadas</option><option value="hq">Somente franqueadora</option></select></div>
-    <div><label class="f">Unidades (se "selecionadas")</label><select class="in" name="unit_ids" multiple size="5">${units.map(u => `<option value="${u.id}">${esc(u.name)}</option>`).join("")}</select></div></div>`,
-    async (o, f) => { const ids = [...f.querySelector("[name=unit_ids]").selectedOptions].map(x => +x.value); await api("/comms", { method: "POST", body: { ...o, unit_ids: ids } }); toast("Comunicado publicado"); loadView(); }, "Publicar"));
+    <div><label class="f">Unidades (se "selecionadas")</label><select class="in" name="unit_ids" multiple size="5">${units.map(u => `<option value="${u.id}">${esc(u.name)}</option>`).join("")}</select></div>
+    <div><label class="f">Anexos (opcional)</label><label class="dropz">${IC.clip}<span id="attTxt">Clique para escolher documentos ou arraste aqui</span><input type="file" name="files" multiple accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.jpg,.jpeg,.png,.webp,.txt,.csv,.zip,.mp4"></label><div class="small muted" style="margin-top:4px">PDF, Word, Excel, PowerPoint, imagem, ZIP ou vídeo. Até 10 arquivos de 50 MB.</div></div></div>`,
+    async (o, f) => { const ids = [...f.querySelector("[name=unit_ids]").selectedOptions].map(x => +x.value); delete o.files;
+      const files = [...f.querySelector("[name=files]").files]; const big = files.find(x => x.size > 50 * 1048576); if (big) { toast(`${big.name}: maior que 50 MB`); throw new Error("x"); }
+      const c = await api("/comms", { method: "POST", body: { ...o, unit_ids: ids } }); let ok = 0;
+      for (const file of files) { toast(`Enviando ${file.name}…`); const r = await fetch(`/api/comms/${c.id}/files?filename=${encodeURIComponent(file.name)}`, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/octet-stream" }, body: file }); if (r.ok) ok++; else { const e = await r.json().catch(() => ({})); toast(`${file.name}: ${e.error || "falha no envio"}`); } }
+      toast(files.length ? `Comunicado publicado com ${ok} anexo${ok === 1 ? "" : "s"}` : "Comunicado publicado"); loadView(); }, "Publicar");
+    const fi = bgc.querySelector("[name=files]"); fi.onchange = () => { bgc.querySelector("#attTxt").textContent = fi.files.length ? [...fi.files].map(x => x.name).join(", ") : "Clique para escolher documentos ou arraste aqui"; }; });
 };
 
 async function taskModal(pre = {}, after) {

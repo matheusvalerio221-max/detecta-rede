@@ -1,0 +1,178 @@
+/* Central de Conhecimento — base de texto da Assistente IA.
+   Não duplica arquivos: lê os materiais da Universidade (PDF, texto) e guarda só o texto, em trechos pesquisáveis (FTS5).
+   Documentos "só para a IA" (leis, POPs, modelos, roteiros) sobem direto aqui e nunca aparecem para o franqueado. */
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import crypto from "node:crypto";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { db, all, get, run, log, UPLOAD_DIR } from "./db.js";
+import { HttpError } from "./server.js";
+import { isNetwork, can } from "./auth.js";
+import { route, bad } from "./routes.js";
+
+const sh = promisify(execFile);
+const int = (v, d = 0) => Number.isFinite(parseInt(v, 10)) ? parseInt(v, 10) : d;
+const onlyHQ = (ctx) => { if (!isNetwork(ctx.user)) throw new HttpError(403, "Apenas a franqueadora acessa a Central de Conhecimento."); };
+
+export function initKb() {
+  db.exec(`
+  CREATE TABLE IF NOT EXISTS kb_docs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, lesson_id INTEGER, file_id INTEGER, title TEXT NOT NULL, category TEXT,
+    use_ai INTEGER NOT NULL DEFAULT 1, status TEXT NOT NULL DEFAULT 'pendente', error TEXT, chars INTEGER NOT NULL DEFAULT 0, chunks INTEGER NOT NULL DEFAULT 0,
+    created_by INTEGER, created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now')));
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_kb_lesson ON kb_docs(lesson_id) WHERE lesson_id IS NOT NULL;
+  CREATE TABLE IF NOT EXISTS kb_chunks (id INTEGER PRIMARY KEY AUTOINCREMENT, doc_id INTEGER NOT NULL REFERENCES kb_docs(id) ON DELETE CASCADE, ord INTEGER NOT NULL, ref TEXT, text TEXT NOT NULL);
+  CREATE INDEX IF NOT EXISTS idx_kb_chunks_doc ON kb_chunks(doc_id);
+  CREATE VIRTUAL TABLE IF NOT EXISTS kb_fts USING fts5(text, title, tokenize='unicode61 remove_diacritics 2');
+  `);
+  const tick = () => { try { syncUniversity(); } catch (e) { console.error("kb sync", e.message); } };
+  setTimeout(tick, 4000); setInterval(tick, 10 * 60e3); // aulas novas da Universidade entram sozinhas a cada 10 min
+}
+
+/* ---------- extração de texto ---------- */
+const clean = (t) => String(t || "").replace(/\r/g, "").replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").trim();
+const xmlText = (x) => x.replace(/<\/w:p>|<\/a:p>/g, "\n").replace(/<w:tab\/>/g, " ").replace(/<[^>]+>/g, "").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'");
+async function extract(filePath, ext) { // -> [{ref, text}]
+  ext = ext.toLowerCase();
+  if (ext === "pdf") {
+    const { stdout } = await sh("pdftotext", ["-layout", "-enc", "UTF-8", filePath, "-"], { maxBuffer: 80e6 });
+    return stdout.split("\f").map((t, i) => ({ ref: `pág. ${i + 1}`, text: clean(t) })).filter(p => p.text.length > 20);
+  }
+  if (ext === "docx") { const { stdout } = await sh("unzip", ["-p", filePath, "word/document.xml"], { maxBuffer: 80e6 }); return [{ ref: null, text: clean(xmlText(stdout)) }]; }
+  if (ext === "pptx") {
+    const { stdout: list } = await sh("unzip", ["-l", filePath], { maxBuffer: 10e6 }); // funciona no unzip do Alpine (busybox) e no Info-ZIP
+    const slides = [...new Set(list.match(/ppt\/slides\/slide\d+\.xml/g) || [])].sort((a, b) => parseInt(a.match(/\d+/)) - parseInt(b.match(/\d+/)));
+    const out = [];
+    for (const s of slides) { const { stdout } = await sh("unzip", ["-p", filePath, s], { maxBuffer: 20e6 }); const t = clean(xmlText(stdout)); if (t) out.push({ ref: `slide ${s.match(/\d+/)[0]}`, text: t }); }
+    return out;
+  }
+  if (["txt", "md", "csv", "vtt", "srt"].includes(ext)) return [{ ref: null, text: clean(fs.readFileSync(filePath, "utf8")) }];
+  throw new Error("Formato sem leitura automática.");
+}
+function chunk(parts, size = 1100) { // trechos de ~1100 caracteres, quebrando em parágrafo, mantendo a referência (página/slide)
+  const out = [];
+  for (const p of parts) {
+    const paras = p.text.split(/\n\s*\n|\n(?=[A-ZÁÉÍÓÚÂÊÔÃÕÇ0-9•\-–])/); let cur = "";
+    for (const para of paras) {
+      if ((cur + "\n" + para).length > size && cur) { out.push({ ref: p.ref, text: cur.trim() }); cur = ""; }
+      if (para.length > size) { for (let i = 0; i < para.length; i += size) out.push({ ref: p.ref, text: para.slice(i, i + size).trim() }); continue; }
+      cur += (cur ? "\n" : "") + para;
+    }
+    if (cur.trim()) out.push({ ref: p.ref, text: cur.trim() });
+  }
+  return out.filter(c => c.text.length > 15);
+}
+function saveChunks(doc, chunks) {
+  run("delete from kb_fts where rowid in (select id from kb_chunks where doc_id=?)", doc.id);
+  run("delete from kb_chunks where doc_id=?", doc.id);
+  chunks.forEach((c, i) => { const r = run("insert into kb_chunks(doc_id,ord,ref,text) values(?,?,?,?)", doc.id, i, c.ref, c.text); run("insert into kb_fts(rowid,text,title) values(?,?,?)", r.lastInsertRowid, c.text, doc.title); });
+  const chars = chunks.reduce((a, c) => a + c.text.length, 0);
+  run("update kb_docs set status=?, error=null, chars=?, chunks=?, updated_at=datetime('now') where id=?", chunks.length ? "pronto" : "erro", chars, chunks.length, doc.id);
+  if (!chunks.length) run("update kb_docs set error='Nenhum texto encontrado (PDF escaneado como imagem?)' where id=?", doc.id);
+}
+function rebuildFts() {
+  db.exec("delete from kb_fts");
+  for (const c of all("select k.id, k.text, d.title from kb_chunks k join kb_docs d on d.id=k.doc_id")) run("insert into kb_fts(rowid,text,title) values(?,?,?)", c.id, c.text, c.title);
+}
+
+/* ---------- fila de leitura ---------- */
+let busy = false;
+async function pump() {
+  if (busy) return; busy = true;
+  try {
+    for (;;) {
+      const d = get("select * from kb_docs where status='pendente' order by id limit 1"); if (!d) break;
+      run("update kb_docs set status='lendo' where id=?", d.id);
+      try { await processDoc(d); } catch (e) { run("update kb_docs set status='erro', error=?, updated_at=datetime('now') where id=?", String(e.message || e).slice(0, 300), d.id); }
+    }
+  } finally { busy = false; }
+}
+async function processDoc(d) {
+  if (d.lesson_id) {
+    const l = get("select l.*, c.title course_title from lessons l join courses c on c.id=l.course_id where l.id=?", d.lesson_id);
+    if (!l) throw new Error("Aula não existe mais.");
+    if (l.kind === "text") return saveChunks(d, chunk([{ ref: null, text: clean(l.content) }]));
+  }
+  if (!d.file_id) throw new Error("Sem arquivo.");
+  const f = get("select * from files where id=?", d.file_id); if (!f) throw new Error("Arquivo não encontrado.");
+  if (/^video\//.test(f.mime) || /^audio\//.test(f.mime)) { run("update kb_docs set status='transcrever', updated_at=datetime('now') where id=?", d.id); return; }
+  const ext = (f.filename.split(".").pop() || "").toLowerCase();
+  const p = path.join(UPLOAD_DIR, f.stored); if (!fs.existsSync(p)) throw new Error("Arquivo não encontrado no servidor.");
+  saveChunks(d, chunk(await extract(p, ext)));
+}
+
+/* ---------- sincronizar com a Universidade (sem copiar arquivos) ---------- */
+export function syncUniversity() {
+  const lessons = all(`select l.id, l.title, l.kind, l.file_id, l.content, c.title course_title, c.category, f.mime from lessons l join courses c on c.id=l.course_id
+    left join files f on f.id=l.file_id where l.active=1 and c.active=1 and (l.kind='text' or l.file_id is not null)`);
+  let added = 0;
+  for (const l of lessons) {
+    const title = `${l.course_title} › ${l.title}`;
+    const ex = get("select * from kb_docs where lesson_id=?", l.id);
+    if (!ex) { run("insert into kb_docs(source,lesson_id,file_id,title,category,status) values('universidade',?,?,?,?,'pendente')", l.id, l.file_id || null, title, l.category || "Geral"); added++; }
+    else if (ex.file_id !== (l.file_id || null) || ex.title !== title) run("update kb_docs set file_id=?, title=?, category=?, status='pendente' where id=?", l.file_id || null, title, l.category || "Geral", ex.id);
+  }
+  // aulas removidas da Universidade saem da base
+  const ids = new Set(lessons.map(l => l.id)); let removed = 0;
+  for (const d of all("select id, lesson_id from kb_docs where source='universidade'")) if (!ids.has(d.lesson_id)) { run("delete from kb_fts where rowid in (select id from kb_chunks where doc_id=?)", d.id); run("delete from kb_chunks where doc_id=?", d.id); run("delete from kb_docs where id=?", d.id); removed++; }
+
+  pump();
+  return { added, removed, total: lessons.length };
+}
+
+/* ---------- busca (usada pela Assistente e pelo teste na tela) ---------- */
+export function searchKb(q, limit = 8) {
+  const terms = String(q || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^\w\s]/g, " ").split(/\s+/).filter(w => w.length > 2 && !STOP.has(w));
+  if (!terms.length) return [];
+  const match = terms.map(t => `"${t}"*`).join(" OR ");
+  return all(`select k.id, k.ref, k.text, d.id doc_id, d.title, d.source, bm25(kb_fts) score, snippet(kb_fts, 0, '[[', ']]', ' … ', 24) snip
+    from kb_fts join kb_chunks k on k.id=kb_fts.rowid join kb_docs d on d.id=k.doc_id where kb_fts match ? and d.use_ai=1 order by score limit ?`, match, limit);
+}
+const STOP = new Set("que para com uma por como mais mas dos das nos nas sao ser tem foi esta este essa esse isso qual quais quando onde porque pra pro ate sem sobre entre tambem muito pode posso devo fazer faco tenho voce voces ele ela eles elas meu minha seu sua nao sim the and".split(" "));
+
+/* ---------- rotas ---------- */
+route("GET", "/kb", (ctx) => {
+  onlyHQ(ctx);
+  const docs = all(`select d.*, f.filename, f.mime, f.size from kb_docs d left join files f on f.id=d.file_id order by d.source='upload' desc, d.category, d.title`);
+  const st = (s) => docs.filter(d => d.status === s).length;
+  return { docs, stats: { total: docs.length, pronto: st("pronto"), lendo: st("pendente") + st("lendo"), transcrever: st("transcrever"), erro: st("erro"), chunks: docs.reduce((a, d) => a + d.chunks, 0), chars: docs.reduce((a, d) => a + d.chars, 0), ai: docs.filter(d => d.use_ai).length } };
+});
+route("POST", "/kb/sync", (ctx) => { onlyHQ(ctx); return syncUniversity(); });
+const KB_EXT = { pdf: "application/pdf", docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  txt: "text/plain", md: "text/markdown", csv: "text/csv", vtt: "text/vtt", srt: "text/plain", mp4: "video/mp4", mp3: "audio/mpeg", m4a: "audio/mp4", ogg: "audio/ogg" };
+route("POST", "/kb/upload", (ctx) => {
+  onlyHQ(ctx); if (!can(ctx.user, "university", 1)) throw new HttpError(403, "Sem permissão.");
+  const filename = decodeURIComponent(ctx.query.filename || "documento").replace(/[\\/:*?"<>|]/g, "_").slice(0, 160);
+  const ext = filename.split(".").pop().toLowerCase(); const mime = KB_EXT[ext];
+  if (!mime) bad("Envie PDF, Word (.docx), PowerPoint (.pptx), TXT, MD, CSV ou legenda (.vtt/.srt). Áudio e vídeo entram para transcrição na etapa da Assistente.");
+  if (!ctx.rawFile?.size) bad("Arquivo vazio.");
+  const stored = crypto.randomUUID() + "." + ext; fs.copyFileSync(ctx.rawFile.path, path.join(UPLOAD_DIR, stored));
+  const f = run("insert into files(kind,ref_id,user_id,filename,mime,size,stored) values('kb',null,?,?,?,?,?)", ctx.user.id, filename, mime, ctx.rawFile.size, stored).lastInsertRowid;
+  const title = (ctx.query.title ? decodeURIComponent(ctx.query.title) : filename.replace(/\.\w+$/, "")).slice(0, 160);
+  const id = run("insert into kb_docs(source,file_id,title,category,created_by) values('upload',?,?,?,?)", f, title, (decodeURIComponent(ctx.query.category || "") || "Documentos da franqueadora").slice(0, 80), ctx.user.id).lastInsertRowid;
+  run("update files set ref_id=? where id=?", id, f);
+  log(ctx.user.id, null, "conhecimento", `Documento enviado à Central de Conhecimento: ${title}`);
+  pump();
+  return get("select * from kb_docs where id=?", id);
+}, { raw: true, stream: true, max: 300e6 });
+route("PATCH", "/kb/:id", (ctx) => {
+  onlyHQ(ctx); const d = get("select * from kb_docs where id=?", int(ctx.params.id)); if (!d) throw new HttpError(404, "Material não encontrado.");
+  const b = ctx.body;
+  if (b.use_ai !== undefined) run("update kb_docs set use_ai=? where id=?", b.use_ai ? 1 : 0, d.id);
+  if (b.title?.trim() && d.source === "upload") { run("update kb_docs set title=? where id=?", b.title.trim().slice(0, 160), d.id); run("update kb_fts set title=? where rowid in (select id from kb_chunks where doc_id=?)", b.title.trim().slice(0, 160), d.id); }
+  if (b.category !== undefined && d.source === "upload") run("update kb_docs set category=? where id=?", String(b.category).slice(0, 80) || null, d.id);
+  if (b.reprocess) { run("update kb_docs set status='pendente', error=null where id=?", d.id); pump(); }
+  return get("select * from kb_docs where id=?", d.id);
+});
+route("DELETE", "/kb/:id", (ctx) => {
+  onlyHQ(ctx); const d = get("select * from kb_docs where id=?", int(ctx.params.id)); if (!d) throw new HttpError(404, "Material não encontrado.");
+  if (d.source !== "upload") bad("Material da Universidade: para tirar da IA, desligue a chave \"A assistente usa\". Para apagar, remova a aula na Universidade.");
+  const f = get("select * from files where id=? and kind='kb'", d.file_id);
+  run("delete from kb_fts where rowid in (select id from kb_chunks where doc_id=?)", d.id); run("delete from kb_chunks where doc_id=?", d.id); run("delete from kb_docs where id=?", d.id);
+  if (f) { run("delete from files where id=?", f.id); try { fs.unlinkSync(path.join(UPLOAD_DIR, f.stored)); } catch {} }
+  log(ctx.user.id, null, "conhecimento", `Documento removido da Central de Conhecimento: ${d.title}`);
+});
+route("GET", "/kb/:id/chunks", (ctx) => { onlyHQ(ctx); return all("select id, ord, ref, text from kb_chunks where doc_id=? order by ord limit 400", int(ctx.params.id)); });
+route("GET", "/kb/search", (ctx) => { onlyHQ(ctx); return searchKb(ctx.query.q, 8); });

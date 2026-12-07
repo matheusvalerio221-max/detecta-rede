@@ -339,13 +339,38 @@ const soonView = (title, eyebrow, text, feats) => async () => {
     <div class="grid g3">${feats.map(([t, d]) => `<div class="card soon-c"><b>${t}</b><p class="small muted">${d}</p></div>`).join("")}</div>
     <div class="card" style="margin-top:16px"><p class="small" style="margin:0">Esta tela entra na Etapa 2, junto com a assistente no WhatsApp. Para ligar: chave do Groq, número novo com WhatsApp (QR Code) e a pessoa da franqueadora que recebe as dúvidas sem resposta.</p></div>`;
 };
-views.kb = soonView("Central de Conhecimento", "Base da assistente", "Todos os manuais, vídeos, PDFs e modelos da rede num lugar só. A assistente do WhatsApp responde a partir daqui, citando a fonte.", [
-  ["Manuais e vídeos", "Envie PowerPoint, PDF, Word ou vídeo. O sistema lê e divide em trechos para a assistente."],
-  ["Fonte em toda resposta", "Cada resposta cita o manual e o slide ou o vídeo e o minuto."],
-  ["Revisão automática", "Manual atualizado manda as respostas ligadas a ele para revisão."],
-  ["FAQ da Rede", "Respostas aprovadas são reaproveitadas quando outra unidade pergunta a mesma coisa."],
-  ["Dúvidas sem resposta", "Fila da franqueadora com prazo de 4 horas úteis."],
-  ["Pesquisa 1-2-3", "No fim de cada conversa: resolveu? Sim, em parte ou não."]]);
+views.kb = async () => {
+  const k = await api("/kb"); const st = k.stats;
+  const SRC = { universidade: ["Universidade", "mid"], upload: ["Só para a IA", "info"] };
+  const STT = { pronto: ["Lido", "ok"], pendente: ["Na fila", "n"], lendo: ["Lendo…", "info"], transcrever: ["Vídeo: transcrever na Etapa 2", "warn"], erro: ["Erro", "bad"] };
+  const kb = n => n > 1e6 ? (n / 1e6).toFixed(1) + " M" : n > 1e3 ? Math.round(n / 1e3) + " mil" : String(n);
+  $("#view").innerHTML = `<div class="hd"><div><div class="eyebrow">Base da Assistente IA</div><h2>Central de Conhecimento</h2><p>Tudo que a assistente do WhatsApp sabe. Os materiais da Universidade entram sozinhos, sem duplicar arquivo: aqui fica só o texto. Documentos que o franqueado não deve ver (leis, POPs, modelos) sobem como "Só para a IA".</p></div>
+    <div class="act"><button class="btn" id="kbSync">${IC.down} Atualizar da Universidade</button><label class="btn p">${IC.upl} Enviar documento só para a IA<input type="file" id="kbUp" multiple accept=".pdf,.docx,.pptx,.txt,.md,.csv,.vtt,.srt" style="display:none"></label></div></div>
+    <div class="grid g4">${tile(I.kb, "Materiais na base", st.total, `${st.ai} usados pela IA`, "t-navy")}${tile(IC.check, "Lidos", st.pronto, `${kb(st.chunks)} trechos · ${kb(st.chars)} caracteres`, "t-green")}
+      ${tile(IC.video, "Vídeos para transcrever", st.transcrever, "entram com a Assistente (Etapa 2)", "t-amber")}${tile(IC.alert, "Com erro", st.erro, st.lendo ? `${st.lendo} na fila de leitura` : "nada na fila", "t-blue")}</div>
+    <div class="card" style="margin-top:16px"><h3>Teste: o que a IA encontra <span class="sub">digite uma dúvida como o franqueado escreveria</span></h3>
+      <form id="kbQ" class="row"><input class="in" name="q" placeholder="Ex.: qual o prazo de garantia para barata?" style="flex:1;min-width:220px"><button class="btn p">Buscar</button></form><div id="kbRes"></div></div>
+    <div class="card" style="margin-top:16px;padding:6px 8px"><div class="tw"><table class="fit"><colgroup><col style="width:40%"><col style="width:14%"><col style="width:17%"><col style="width:10%"><col style="width:10%"><col style="width:9%"></colgroup>
+      <tr><th>Material</th><th>Origem</th><th>Situação</th><th>Trechos</th><th>A IA usa</th><th></th></tr>
+      ${k.docs.length ? k.docs.map(d => `<tr data-d="${d.id}"><td><b class="ell" title="${esc(d.title)}">${esc(d.title)}</b><span class="small muted ell">${esc(d.category || "")}${d.filename ? " · " + esc(d.filename) : d.source === "universidade" ? " · aula em texto" : ""}</span></td>
+        <td><span class="pill ${SRC[d.source][1]}">${SRC[d.source][0]}</span></td><td><span class="pill ${STT[d.status]?.[1] || "n"}" title="${esc(d.error || "")}">${STT[d.status]?.[0] || d.status}</span>${d.error ? `<span class="small tbad ell" title="${esc(d.error)}">${esc(d.error)}</span>` : ""}</td>
+        <td class="num">${d.chunks || "—"}</td><td><label class="sw2"><input type="checkbox" data-ai ${d.use_ai ? "checked" : ""}><span></span></label></td>
+        <td class="nw" style="text-align:right">${d.chunks ? `<button class="btn s" data-see title="Ver o texto lido">${IC.eye}</button>` : ""}${d.status === "erro" ? `<button class="btn s" data-re title="Ler de novo">${IC.down}</button>` : ""}${d.source === "upload" ? `<button class="btn s" data-del title="Remover">${IC.x}</button>` : ""}</td></tr>`).join("")
+        : `<tr><td colspan="6"><div class="empty">Nenhum material ainda. Clique em "Atualizar da Universidade" ou envie um documento.</div></td></tr>`}</table></div></div>
+    <p class="small muted" style="margin-top:10px">PDF escaneado como foto não tem texto para ler: salve de novo como PDF com texto. Vídeos ficam guardados uma vez só, na Universidade; a transcrição (só texto) entra junto com a Assistente.</p>`;
+  $("#kbSync").onclick = async () => { const r = await api("/kb/sync", { method: "POST" }); toast(`${r.total} aulas conferidas · ${r.added} novas`); setTimeout(loadView, 1500); };
+  $("#kbUp").onchange = async e => { for (const f of e.target.files) { toast(`Enviando ${f.name}…`); const r = await fetch(`/api/kb/upload?filename=${encodeURIComponent(f.name)}`, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/octet-stream" }, body: f }); if (!r.ok) { const j = await r.json().catch(() => ({})); toast(`${f.name}: ${j.error || "falha"}`); } } toast("Enviado. Lendo o texto…"); setTimeout(loadView, 2000); };
+  $("#kbQ").onsubmit = async e => { e.preventDefault(); const q = e.target.q.value.trim(); if (!q) return; const res = await api(`/kb/search?q=${encodeURIComponent(q)}`);
+    $("#kbRes").innerHTML = res.length ? `<div class="kbr">${res.map((x, i) => `<div class="kbi"><div class="small"><b>${i + 1}. ${esc(x.title)}</b>${x.ref ? ` · ${esc(x.ref)}` : ""} <span class="pill ${x.source === "upload" ? "info" : "mid"}">${x.source === "upload" ? "Só para a IA" : "Universidade"}</span></div><div class="kbs">${esc(x.snip).replace(/\[\[/g, "<mark>").replace(/\]\]/g, "</mark>")}</div></div>`).join("")}</div><p class="small muted">A assistente vai montar a resposta com esses trechos e citar a fonte.</p>`
+      : `<div class="warnbox" style="margin-top:10px">${IC.alert} Nada encontrado. Essa dúvida iria para a fila da franqueadora: vale incluir um material sobre o assunto.</div>`; };
+  $("#view").querySelectorAll("tr[data-d]").forEach(tr => { const id = tr.dataset.d;
+    tr.querySelector("[data-ai]")?.addEventListener("change", async e => { await api(`/kb/${id}`, { method: "PATCH", body: { use_ai: e.target.checked } }); toast(e.target.checked ? "A IA passa a usar este material" : "A IA deixa de usar este material"); });
+    tr.querySelector("[data-re]")?.addEventListener("click", async () => { await api(`/kb/${id}`, { method: "PATCH", body: { reprocess: true } }); toast("Lendo de novo…"); setTimeout(loadView, 1500); });
+    tr.querySelector("[data-del]")?.addEventListener("click", async () => { if (!confirm("Remover este documento da Central? A IA deixa de usá-lo.")) return; await api(`/kb/${id}`, { method: "DELETE" }); toast("Removido"); loadView(); });
+    tr.querySelector("[data-see]")?.addEventListener("click", async () => { const d = k.docs.find(x => x.id === +id); const ch = await api(`/kb/${id}/chunks`);
+      openModal(esc(d.title), `<p class="small muted">${ch.length} trechos lidos. É isso que a assistente consegue consultar.</p><div class="kbr" style="max-height:60vh;overflow:auto">${ch.map(c => `<div class="kbi"><div class="small muted">${c.ord + 1}${c.ref ? " · " + esc(c.ref) : ""}</div><div class="kbs" style="white-space:pre-wrap">${esc(c.text)}</div></div>`).join("")}</div>`); }); });
+  if (st.lendo) setTimeout(() => { if (state.view === "kb") loadView(); }, 4000);
+};
 views.ia = soonView("Assistente IA", "WhatsApp dos franqueados", "Assistente no WhatsApp que tira dúvidas dos franqueados com base nos manuais da rede. Entende áudio e responde em texto, e em áudio com a voz Francisca quando o franqueado manda áudio.", [
   ["Só números cadastrados", "Quem não está na lista recebe só a mensagem padrão."],
   ["Conversas no painel", "Histórico por unidade, com as fontes usadas em cada resposta."],

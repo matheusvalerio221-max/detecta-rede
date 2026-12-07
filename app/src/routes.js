@@ -260,7 +260,8 @@ route("GET", "/comms", (ctx) => {
   const users = all("select id, unit_id from users where active=1");
   return all(`select c.*, a.name author_name, (select count(*) from communication_reads cr where cr.communication_id=c.id) reads,
     exists(select 1 from communication_reads cr where cr.communication_id=c.id and cr.user_id=?) read_by_me from communications c left join users a on a.id=c.author_id order by c.published_at desc, c.id desc limit 200`, u.id)
-    .filter(c => isNetwork(u) || audienceMatch(c, u)).map(c => ({ ...c, unit_ids: JSON.parse(c.unit_ids), target: users.filter(x => audienceMatch(c, x)).length }));
+    .filter(c => isNetwork(u) || audienceMatch(c, u)).map(c => ({ ...c, unit_ids: JSON.parse(c.unit_ids), target: users.filter(x => audienceMatch(c, x)).length,
+      files: all("select id, filename, mime, size from files where kind='comm' and ref_id=? order by id", c.id) }));
 });
 route("POST", "/comms", (ctx) => {
   need(ctx, "comms", 1); const b = ctx.body; if (!b.title || !b.body) bad("Informe título e texto.");
@@ -275,6 +276,35 @@ route("GET", "/comms/:id/reads", (ctx) => {
   need(ctx, "comms", 2); const c = get("select * from communications where id=?", ctx.params.id); if (!c) throw new HttpError(404, "Não encontrado.");
   return all(`select u.id,u.name,u.unit_id,un.name unit_name,cr.read_at from users u left join units un on un.id=u.unit_id left join communication_reads cr on cr.user_id=u.id and cr.communication_id=? where u.active=1 order by cr.read_at is null desc, u.name`, c.id)
     .filter(x => audienceMatch(c, x));
+});
+
+/* anexos de comunicado: documentos que a franqueadora envia para a rede (o franqueado pode baixar) */
+const COMM_EXT = { pdf: "application/pdf", doc: "application/msword", docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", xls: "application/vnd.ms-excel", xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ppt: "application/vnd.ms-powerpoint", pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation", jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp", txt: "text/plain", csv: "text/csv", zip: "application/zip", mp4: "video/mp4" };
+const commFor = (ctx, id) => { const c = get("select * from communications where id=?", id); if (!c) throw new HttpError(404, "Comunicado não encontrado."); if (!isNetwork(ctx.user) && !audienceMatch(c, ctx.user)) throw new HttpError(403, "Sem acesso."); return c; };
+route("POST", "/comms/:id/files", (ctx) => {
+  need(ctx, "comms", 1); const c = commFor(ctx, ctx.params.id);
+  if (!isNetwork(ctx.user) && c.author_id !== ctx.user.id) throw new HttpError(403, "Só quem publicou pode anexar.");
+  const filename = decodeURIComponent(ctx.query.filename || "documento").replace(/[\\/:*?"<>|]/g, "_").slice(0, 140);
+  const ext = filename.split(".").pop().toLowerCase(); const mime = COMM_EXT[ext];
+  if (!mime) bad("Formato não aceito. Envie PDF, Word, Excel, PowerPoint, imagem, TXT, CSV, ZIP ou MP4.");
+  if (!ctx.rawFile?.size) bad("Arquivo vazio.");
+  if (ctx.rawFile.size > 50e6) bad("Arquivo muito grande (máx. 50 MB).");
+  if (get("select count(*) n from files where kind='comm' and ref_id=?", c.id).n >= 10) bad("Máximo de 10 anexos por comunicado.");
+  const stored = crypto.randomUUID() + "." + ext; fs.copyFileSync(ctx.rawFile.path, path.join(UPLOAD_DIR, stored));
+  const r = run("insert into files(kind,ref_id,user_id,filename,mime,size,stored) values('comm',?,?,?,?,?,?)", c.id, ctx.user.id, filename, mime, ctx.rawFile.size, stored);
+  return get("select id, filename, mime, size from files where id=?", r.lastInsertRowid);
+}, { raw: true, stream: true, max: 52e6 });
+route("GET", "/comms/:id/files/:fid", (ctx) => {
+  need(ctx, "comms", 0); const c = commFor(ctx, ctx.params.id);
+  const f = get("select * from files where id=? and kind='comm' and ref_id=?", ctx.params.fid, c.id); if (!f) throw new HttpError(404, "Anexo não encontrado.");
+  const p = path.join(UPLOAD_DIR, f.stored); if (!fs.existsSync(p)) throw new HttpError(404, "Arquivo não encontrado no servidor.");
+  return { __file: p, mime: f.mime, filename: f.filename, inline: ctx.query.dl === undefined && /^(application\/pdf|image\/|video\/|text\/plain)/.test(f.mime) };
+});
+route("DELETE", "/comms/:id/files/:fid", (ctx) => {
+  need(ctx, "comms", 2); const c = commFor(ctx, ctx.params.id);
+  const f = get("select * from files where id=? and kind='comm' and ref_id=?", ctx.params.fid, c.id); if (!f) throw new HttpError(404, "Anexo não encontrado.");
+  run("delete from files where id=?", f.id); try { fs.unlinkSync(path.join(UPLOAD_DIR, f.stored)); } catch {}
 });
 
 /* ---------- Tarefas ---------- */
