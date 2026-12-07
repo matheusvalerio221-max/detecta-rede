@@ -47,7 +47,7 @@ route("POST", "/auth/forgot", (ctx) => {
   const link = `${base}/#reset=${token}`;
   enqueue([u.email], "Redefinição de senha — Detecta Rede", layout("Redefinir sua senha",
     `<p>Olá, ${E(u.name)}.</p><p>Recebemos um pedido para criar uma nova senha no Detecta Rede. Clique no botão abaixo; o link vale por <b>1 hora</b> e só pode ser usado uma vez.</p>
-     <p style="margin:20px 0"><a href="${link}" style="background:#0e5c47;color:#fff;text-decoration:none;padding:10px 16px;border-radius:8px;display:inline-block">Criar nova senha</a></p>
+     <p style="margin:20px 0"><a href="${link}" style="background:#00A651;color:#fff;text-decoration:none;padding:10px 16px;border-radius:8px;display:inline-block">Criar nova senha</a></p>
      <p style="font-size:12px;color:#6b7a74">Se o botão não funcionar, copie e cole no navegador:<br>${E(link)}</p>
      <p style="font-size:12px;color:#6b7a74">Se não foi você que pediu, ignore este e-mail: sua senha atual continua valendo.</p>`),
     `Para criar uma nova senha no Detecta Rede acesse (válido por 1 hora): ${link}`, `reset:${u.id}`);

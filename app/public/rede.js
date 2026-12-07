@@ -1,0 +1,343 @@
+/* Detecta Rede — painel novo, avaliações com evidência, nota mensal (Manual de Gestão), telas em breve. Carrega após app.js e modules.js */
+
+const LV = { diamante: "Diamante", ouro: "Ouro", prata: "Prata", atencao: "Atenção" };
+const lvl = (n, big) => n ? `<span class="lvl ${n}${big ? " big" : ""}">${LV[n]}</span>` : '<span class="lvl none">Sem nota</span>';
+const firstName = () => esc((state.me?.name || "").split(" ")[0]);
+const monthLabel = m => m ? new Date(m + "-15T12:00").toLocaleDateString("pt-BR", { month: "long", year: "numeric" }) : "—";
+const dday = s => { if (!s) return "—"; const t = P(s); return t.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" }); };
+const daysTo = s => Math.ceil((new Date((s.length === 10 ? s + "T23:59:59" : s.replace(" ", "T") + "Z")) - Date.now()) / 864e5);
+const nf = v => v == null ? "—" : (Math.round(v * 10) / 10).toLocaleString("pt-BR");
+const tone = v => v == null ? "n" : v >= 90 ? "ok" : v >= 80 ? "mid" : v >= 70 ? "warn" : "bad";
+const greet = () => { const h = new Date().getHours(); return h < 12 ? "Bom dia" : h < 18 ? "Boa tarde" : "Boa noite"; };
+const copyText = async (t, msg = "Copiado") => { try { await navigator.clipboard.writeText(t); toast(msg); } catch { prompt("Copie o texto:", t); } };
+const waLink = (phone, text) => { const d = String(phone || "").replace(/\D/g, ""); const num = d ? (d.length <= 11 ? "55" + d : d) : ""; return `https://wa.me/${num}?text=${encodeURIComponent(text)}`; };
+const AV_ST = { enviado: ["Link enviado", "n"], respondendo: ["Respondendo", "info"], em_revisao: ["Em revisão", "warn"], correcao: ["Correção pedida", "warn"], fechado: ["Fechada", "ok"] };
+const avSt = r => r.expired ? '<span class="pill bad">Prazo vencido</span>' : `<span class="pill ${AV_ST[r.status][1]}">${AV_ST[r.status][0]}</span>`;
+const tile = (icon, label, value, sub, cls = "") => `<div class="card tile ${cls}"><div class="ti-ic">${icon}</div><div><div class="l">${label}</div><div class="v">${value}</div>${sub ? `<div class="d">${sub}</div>` : ""}</div></div>`;
+const quarter = () => { const d = new Date(); return `${Math.floor(d.getMonth() / 3) + 1}º trimestre ${d.getFullYear()}`; };
+
+/* =====================================================================
+   PAINEL
+   ===================================================================== */
+views.dash = async () => {
+  const [dd, pn] = await Promise.all([api("/dashboard"), api("/painel")]);
+  const n = (arr, k) => arr.find(x => x.status === k)?.n || 0;
+  const openT = n(dd.tickets, "aberto") + n(dd.tickets, "andamento") + n(dd.tickets, "aguardando");
+  state.counts = { tk: openT, task: n(dd.tasks, "aberta") + n(dd.tasks, "andamento"), com: dd.comms.filter(c => !c.read_by_me).length, sec: dd.pendingUsers || 0, aval: isNet() ? pn.aval.review : pn.aval.open };
+  $("#sb").querySelectorAll(".nav").forEach(b => { const c = state.counts[b.dataset.k]; b.querySelector(".cnt")?.remove(); if (c) b.insertAdjacentHTML("beforeend", `<span class="cnt">${c}</span>`); });
+  const rk = pn.ranking, rows = rk.rows.filter(r => r.nota != null);
+  const avg = rows.length ? rows.reduce((a, r) => a + r.nota, 0) / rows.length : null;
+  const levelCount = k => rows.filter(r => r.nivel === k).length;
+  const att = attentionList(pn, dd);
+  const today = new Date().toLocaleDateString("pt-BR", { weekday: "long", day: "numeric", month: "long" });
+
+  if (!isNet()) return dashUnit(dd, pn, openT, att, today);
+
+  $("#view").innerHTML = `<div class="hd"><div><div class="eyebrow">Painel da rede · ${today}</div><h2>${greet()}, ${firstName()}</h2><p>O que precisa de atenção hoje na rede Detecta.</p></div>
+      <div class="act"><button class="btn" data-go="gest">${IC.star} Lançar nota do mês</button><button class="btn p" data-go="aval" data-new="1">${IC.plus} Nova avaliação</button></div></div>
+    <div class="grid g4">
+      ${tile(I.units, "Unidades ativas", n(pn.unitsByStatus, "ativa"), n(pn.unitsByStatus, "implantacao") ? `+${n(pn.unitsByStatus, "implantacao")} em implantação` : `${dd.totalUsers} usuários ativos`, "t-navy")}
+      ${tile(I.gest, `Nota média · ${rk.month ? monthLabel(rk.month) : "sem nota"}`, nf(avg), avg == null ? "Lance a primeira nota mensal" : lvl(nivelJs(avg, rk.config)), "t-green")}
+      ${tile(I.aval, "Avaliações", `${pn.aval.open} <small>abertas</small>`, `${pn.aval.review} para revisar${pn.aval.overdue.length ? ` · <b class="tbad">${pn.aval.overdue.length} vencida${pn.aval.overdue.length > 1 ? "s" : ""}</b>` : ""}`, "t-amber")}
+      ${tile(I.tk, "Chamados abertos", openT, dd.sla.late ? `<b class="tbad">${dd.sla.late} fora do prazo</b>` : "Todos no prazo", "t-blue")}
+    </div>
+    <div class="grid dash2">
+      <div class="card"><h3>Ranking das unidades <span class="sub">${rk.month ? monthLabel(rk.month) : ""}</span></h3>
+        ${rows.length ? `<div class="rank">${rk.rows.map((r, i) => `<div class="rk"><span class="pos">${r.nota != null ? i + 1 : "–"}</span><div class="nm"><b>${esc(r.unit_name)}</b><small>${r.weakest ? `Pilar mais fraco: ${esc(r.weakest)}` : "Sem nota no mês"}</small></div>
+          ${lvl(r.nivel)}<div class="bar"><i class="${tone(r.nota)}" style="width:${r.nota ?? 0}%"></i></div><span class="nt">${nf(r.nota)}</span>${trend(r)}</div>`).join("")}</div>`
+        : `<div class="empty">${IC.star}<p>Nenhuma nota lançada ainda.</p><button class="btn p" data-go="gest">Lançar a nota do mês</button></div>`}
+        <div class="legend lv-leg">${["diamante", "ouro", "prata", "atencao"].map(k => `${lvl(k)} <span>${levelCount(k)}</span>`).join("")}<span class="muted small">Faixas: Diamante ≥ ${rk.config.niveis.diamante} · Ouro ≥ ${rk.config.niveis.ouro} · Prata ≥ ${rk.config.niveis.prata}</span></div></div>
+      <div class="card"><h3>Precisa de atenção <span class="sub">${att.length}</span></h3>${att.length ? `<div class="att">${att.join("")}</div>` : `<div class="empty">${IC.check}<p>Nada pendente. Rede em dia.</p></div>`}</div>
+    </div>
+    <div class="grid g2" style="margin-top:16px">
+      <div class="card"><h3>Pilares da rede <span class="sub">média das unidades</span></h3>${pilaresHtml(rk.pilares)}</div>
+      <div class="card"><h3>Vencimentos de documentos <span class="sub">próximos 30 dias</span></h3>${validHtml(pn.validades, true)}</div>
+    </div>
+    <div class="grid g2" style="margin-top:16px">
+      <div class="card"><h3>Últimos comunicados</h3>${commsHtml(dd.comms)}</div>
+      <div class="card"><h3>Atividade recente</h3>${dd.activity.length ? `<ul class="timeline">${dd.activity.slice(0, 8).map(a => `<li>${esc(a.message)}<small>${dt(a.at)}${a.user_name ? " · " + esc(a.user_name) : ""}${a.unit_name ? " · " + esc(a.unit_name) : ""}</small></li>`).join("")}</ul>` : '<div class="empty">Sem atividade ainda.</div>'}</div>
+    </div>`;
+  bindDash();
+};
+const nivelJs = (v, cfg) => v == null ? null : v >= cfg.niveis.diamante ? "diamante" : v >= cfg.niveis.ouro ? "ouro" : v >= cfg.niveis.prata ? "prata" : "atencao";
+const trend = r => { if (r.nota == null || r.prev == null) return '<span class="tr"></span>'; const d = Math.round((r.nota - r.prev) * 10) / 10; return `<span class="tr ${d > 0 ? "up" : d < 0 ? "dn" : ""}" title="Mês anterior: ${nf(r.prev)}">${d > 0 ? "+" : ""}${d === 0 ? "=" : nf(d)}</span>`; };
+const pilaresHtml = (pil, scores) => `<div class="pil">${pil.map(p => { const v = scores ? (Number.isFinite(+scores[p.key]) && scores[p.key] !== "" ? +scores[p.key] : null) : p.avg;
+  return `<div class="pl"><div class="pl-h"><b>${esc(p.name)}</b><span class="muted small">peso ${p.weight}</span><span class="pl-v ${tone(v)}">${nf(v)}</span></div><div class="bar lg"><i class="${tone(v)}" style="width:${v ?? 0}%"></i></div></div>`; }).join("")}</div>`;
+const validHtml = (list, showUnit) => list.length ? `<div class="vl">${list.map(v => { const dn = daysTo(v.valid_until); return `<div class="vi"><span class="vd ${dn < 0 ? "bad" : dn <= 15 ? "warn" : "n"}"><b>${dn < 0 ? "vencido" : dn === 0 ? "hoje" : dn + " d"}</b><small>${d(v.valid_until)}</small></span><div><b>${esc(v.text)}</b><small>${showUnit ? esc(v.unit_name) + " · " : ""}${esc(v.form_name)}${v.subject ? " · " + esc(v.subject) : ""}</small></div></div>`; }).join("")}</div>`
+  : `<div class="empty small">Nenhum vencimento nos próximos 30 dias. As validades entram pelos formulários de avaliação.</div>`;
+const commsHtml = list => list.length ? list.map(c => `<div class="post"><b>${esc(c.title)}</b><div class="m">${dt(c.published_at)} · ${c.reads} confirmações</div>${c.read_by_me ? `<span class="pill ok">${IC.check} Lido</span>` : `<button class="btn p s" data-ack="${c.id}">Confirmar leitura</button>`}</div>`).join("") : '<div class="empty">Nenhum comunicado ainda.</div>';
+function attentionList(pn, dd) {
+  const a = [], it = (cls, icon, title, sub, go, extra = "") => `<button class="ai ${cls}" data-go="${go}" ${extra}><span class="ai-ic">${icon}</span><span><b>${title}</b><small>${sub}</small></span></button>`;
+  pn.lateTickets.forEach(t => a.push(it("bad", IC.clock, `Chamado #${t.id} fora do prazo`, `${esc(t.unit_name)} · ${esc(t.title)}`, "tk", `data-tksel="${t.id}"`)));
+  pn.aval.overdue.forEach(r => a.push(it("bad", IC.aval || I.aval, `Avaliação vencida`, `${esc(r.unit_name)} · venceu em ${dday(r.due_at)}`, "aval", `data-av="${r.id}"`)));
+  pn.aval.in_review.forEach(r => a.push(it("warn", IC.eye, `Avaliação para revisar`, `${esc(r.unit_name)} enviou as evidências`, "aval", `data-av="${r.id}"`)));
+  pn.aval.due_soon.forEach(r => a.push(it("warn", IC.clock, `Avaliação vence em breve`, `${esc(r.unit_name)} · até ${dday(r.due_at)}`, "aval", `data-av="${r.id}"`)));
+  pn.validades.filter(v => daysTo(v.valid_until) <= 7).forEach(v => a.push(it(daysTo(v.valid_until) < 0 ? "bad" : "warn", IC.file, `${esc(v.text)}`, `${esc(v.unit_name)} · ${daysTo(v.valid_until) < 0 ? "vencido" : "vence"} em ${d(v.valid_until)}`, "aval")));
+  if (pn.lateTasks) a.push(it("warn", I.task, `${pn.lateTasks} tarefa${pn.lateTasks > 1 ? "s" : ""} atrasada${pn.lateTasks > 1 ? "s" : ""}`, "Planos de ação fora do prazo", "task"));
+  if (dd.pendingUsers) a.push(it("info", I.sec, `${dd.pendingUsers} acesso${dd.pendingUsers > 1 ? "s" : ""} aguardando aprovação`, "Pedidos de usuário das unidades", "sec"));
+  return a;
+}
+function dashUnit(dd, pn, openT, att, today) {
+  const me = pn.ranking.rows[0], pend = null;
+  $("#view").innerHTML = `<div class="hd"><div><div class="eyebrow">${esc(state.me.unit_name || "")} · ${today}</div><h2>${greet()}, ${firstName()}</h2><p>Sua nota, suas pendências e os avisos da franqueadora.</p></div></div>
+    <div class="grid dash2">
+      <div class="card hero"><div class="hero-l"><div class="l">Nota de ${monthLabel(pn.ranking.month)}</div><div class="hero-v">${nf(me?.nota)}</div>${lvl(me?.nivel, true)}
+        ${me?.weakest ? `<p class="small">Pilar para melhorar: <b>${esc(me.weakest)}</b></p>` : `<p class="small muted">A franqueadora lança a nota até o dia 10 de cada mês.</p>`}</div>
+        <div class="hero-r">${pilaresHtml(pn.ranking.pilares, me?.scores || {})}</div></div>
+      <div class="card"><h3>Para fazer</h3><div class="att" id="unitTodo">
+        ${pn.aval.open ? `<button class="ai warn" data-go="aval"><span class="ai-ic">${I.aval}</span><span><b>Avaliação para responder</b><small>${pn.aval.open} aberta${pn.aval.open > 1 ? "s" : ""}. Responda pelo celular com fotos.</small></span></button>` : ""}
+        ${att.join("")}
+        ${state.counts.com ? `<button class="ai info" data-go="com"><span class="ai-ic">${I.com}</span><span><b>${state.counts.com} comunicado${state.counts.com > 1 ? "s" : ""} sem leitura</b><small>Confirme a ciência</small></span></button>` : ""}
+        ${!pn.aval.open && !att.length && !state.counts.com ? `<div class="empty">${IC.check}<p>Tudo em dia.</p></div>` : ""}</div></div>
+    </div>
+    <div class="grid g4" style="margin-top:16px">
+      ${tile(I.tk, "Chamados abertos", openT, dd.sla.late ? `<b class="tbad">${dd.sla.late} fora do prazo</b>` : "No prazo", "t-blue")}
+      ${tile(I.task, "Tarefas em aberto", state.counts.task, pn.lateTasks ? `<b class="tbad">${pn.lateTasks} atrasada(s)</b>` : `${n0(dd.tasks, "concluida")} concluídas`, "t-amber")}
+      ${tile(I.aval, "Última avaliação", pn.aval.last_closed[0] ? nf(pn.aval.last_closed[0].pct) + "%" : "—", pn.aval.last_closed[0]?.critical_fail ? '<b class="tbad">reprovada em item crítico</b>' : "Formulários com evidência", "t-green")}
+      ${tile(I.com, "Comunicados", state.counts.com, "não lidos", "t-navy")}
+    </div>
+    <div class="grid g2" style="margin-top:16px"><div class="card"><h3>Vencimentos <span class="sub">próximos 30 dias</span></h3>${validHtml(pn.validades)}</div><div class="card"><h3>Comunicados</h3>${commsHtml(dd.comms)}</div></div>`;
+  bindDash();
+}
+const n0 = (arr, k) => arr.find(x => x.status === k)?.n || 0;
+function bindDash() {
+  $("#view").onclick = async e => {
+    const ack = e.target.closest("[data-ack]"); if (ack) { await api(`/comms/${ack.dataset.ack}/ack`, { method: "POST" }); toast("Ciência registrada"); return loadView(); }
+    const g = e.target.closest("[data-go]"); if (!g) return;
+    if (g.dataset.av) state.avalSel = +g.dataset.av;
+    if (g.dataset.tksel) state.sel = +g.dataset.tksel;
+    const k = g.dataset.go, newAv = g.dataset.new, tk = state.sel;
+    go(k); if (tk && k === "tk") state.sel = tk;
+    if (newAv) setTimeout(() => $("#avNew")?.click(), 300);
+  };
+}
+
+/* =====================================================================
+   AVALIAÇÕES
+   ===================================================================== */
+views.aval = async () => {
+  if (state.avalSel) return avalDetail(state.avalSel);
+  const sub = state.avalTab || "list";
+  const [list, forms, vals, units] = await Promise.all([api("/aval/requests"), api("/aval/forms"), api("/aval/validades?days=30"), isNet() ? api("/units") : Promise.resolve([])]);
+  const formName = Object.fromEntries(forms.map(f => [f.ord, f.name]));
+  const open = list.filter(r => ["enviado", "respondendo", "correcao"].includes(r.status)), rev = list.filter(r => r.status === "em_revisao"), closed = list.filter(r => r.status === "fechado");
+  $("#view").innerHTML = `<div class="hd"><div><div class="eyebrow">Auditoria com evidências</div><h2>Avaliações das unidades</h2><p>${isNet() ? "Escolha a unidade e os formulários, envie o link pelo WhatsApp e revise as respostas com fotos item a item." : "Formulários enviados pela franqueadora. Responda pelo celular: marque cada item e tire as fotos na hora."}</p></div>
+    <div class="act">${isNet() ? `<button class="btn p" id="avNew">${IC.plus} Nova avaliação</button>` : ""}</div></div>
+    ${isNet() ? `<div class="grid g4">${tile(IC.clock, "Aguardando o franqueado", open.length, open.filter(r => r.expired).length ? `<b class="tbad">${open.filter(r => r.expired).length} com prazo vencido</b>` : "dentro do prazo", "t-blue")}
+      ${tile(IC.eye, "Para revisar", rev.length, rev.length ? "evidências enviadas" : "nada pendente", "t-amber")}
+      ${tile(IC.check, "Fechadas", closed.length, closed.length ? `média ${nf(closed.reduce((a, r) => a + (r.pct || 0), 0) / closed.length)}%` : "—", "t-green")}
+      ${tile(IC.file, "Documentos vencendo", vals.length, "próximos 30 dias", "t-navy")}</div>
+    <div class="tabs" style="margin-top:18px"><button class="tab ${sub === "list" ? "on" : ""}" data-tab="list">Avaliações</button><button class="tab ${sub === "forms" ? "on" : ""}" data-tab="forms">Formulários (${forms.length})</button><button class="tab ${sub === "val" ? "on" : ""}" data-tab="val">Vencimentos</button></div>` : ""}
+    <div id="avBody"></div>`;
+  $("#view").querySelectorAll("[data-tab]").forEach(b => b.onclick = () => { state.avalTab = b.dataset.tab; loadView(); });
+  const body = $("#avBody");
+  if (sub === "list" || !isNet()) {
+    body.innerHTML = list.length ? `<div class="card" style="padding:0;overflow:hidden"><div class="tw"><table><tr><th>Unidade</th><th>Formulários</th><th>Progresso</th><th>Nota</th><th>Situação</th><th></th></tr>
+      ${list.map(r => { const p = r.progress; const pc = p.total ? Math.round(p.done / p.total * 100) : 0; return `<tr class="rowc" data-av="${r.id}"><td><b>${esc(r.unit_name)}</b><div class="small muted">${esc(r.period || "")} · enviada ${dday(r.created_at)} · ${r.status === "fechado" ? "fechada " + dday(r.closed_at) : "prazo " + dday(r.due_at)}</div></td>
+        <td><div class="fchips">${r.forms.map(o => `<span title="${esc(formName[o] || "")}">${o}</span>`).join("")}</div></td>
+        <td style="min-width:150px"><div class="bar"><i class="${pc === 100 ? "ok" : ""}" style="width:${pc}%"></i></div><div class="small muted">${p.done} de ${p.total} itens</div></td>
+        <td>${r.status === "fechado" ? `<span class="pill ${tone(r.pct)}">${nf(r.pct)}%</span>${r.critical_fail ? ' <span class="pill bad">crítico</span>' : ""}` : p.pct != null ? `<span class="muted">${nf(p.pct)}% parcial</span>` : "—"}</td>
+        <td>${avSt(r)}${r.status === "em_revisao" && p.review.pendente ? `<div class="small muted">${p.review.pendente} itens para revisar</div>` : ""}</td>
+        <td class="nw" style="text-align:right">${r.token && r.status !== "fechado" && r.status !== "em_revisao" ? `${isNet() ? `<button class="btn s" data-copy="${r.token}" title="Copiar link">${IC.copy}</button>` : ""}<a class="btn s ${isNet() ? "" : "p"}" href="/f/${r.token}" target="_blank" rel="noopener" data-stop>${isNet() ? IC.ext : "Responder"}</a>` : ""}</td></tr>`; }).join("")}</table></div></div>`
+      : `<div class="card"><div class="empty">${I.aval}<p>${isNet() ? "Nenhuma avaliação enviada ainda." : "Nenhuma avaliação recebida."}</p>${isNet() ? `<button class="btn p" id="avNew2">${IC.plus} Enviar a primeira avaliação</button>` : ""}</div></div>`;
+    body.querySelectorAll("tr[data-av]").forEach(tr => tr.onclick = e => { if (e.target.closest("[data-copy],[data-stop]")) return; if (!isNet()) return; state.avalSel = +tr.dataset.av; loadView(); });
+    body.querySelectorAll("[data-copy]").forEach(b => b.onclick = e => { e.stopPropagation(); copyText(`${location.origin}/f/${b.dataset.copy}`, "Link copiado"); });
+  }
+  if (sub === "forms" && isNet()) {
+    body.innerHTML = `<div class="forms">${forms.map(f => `<button class="card fcard" data-form="${f.id}"><span class="fnum">${f.ord}</span><div><b>${esc(f.name)}</b><small>${f.items.length} itens · ${f.items.filter(i => i.critical).length} críticos · ${{ unidade: "uma por unidade", veiculo: "uma por veículo", colaborador: "uma por colaborador" }[f.per]}</small><small>${esc(f.frequency || "")}</small></div>${f.active ? "" : '<span class="pill n">inativo</span>'}</button>`).join("")}</div>
+      <p class="small muted" style="margin-top:12px">Nota de cada formulário = % de Sim sobre os itens aplicáveis. Item crítico com Não reprova o formulário e abre plano de ação. Foto pedida é tirada pela câmera, com data, hora e localização.</p>`;
+    body.querySelectorAll("[data-form]").forEach(b => b.onclick = () => formEditor(forms.find(f => f.id === +b.dataset.form)));
+  }
+  if (sub === "val" && isNet()) body.innerHTML = `<div class="card">${validHtml(await api("/aval/validades?days=90"), true)}<p class="small muted">Mostra as validades lançadas nos formulários (licenças, CNH, ASO, seguro, extintor) que vencem nos próximos 90 dias.</p></div>`;
+  const nb = () => newAval(forms, units);
+  $("#avNew") && ($("#avNew").onclick = nb); $("#avNew2") && ($("#avNew2").onclick = nb);
+};
+
+function newAval(forms, units) {
+  const act = forms.filter(f => f.active);
+  const bg = modal("Nova avaliação", `<div class="fg">
+    <div class="grid g2"><div><label class="f">Unidade</label><select class="in" name="unit_id" required><option value="">Escolha…</option>${opt(units.filter(u => !u.is_hq && u.status !== "inativa"), "")}</select></div>
+    <div><label class="f">Referência</label><input class="in" name="period" value="${quarter()}"></div></div>
+    <div><label class="f">Formulários</label><div class="fpick">${act.map(f => `<label class="fp"><input type="checkbox" name="f" value="${f.id}" checked><span class="fnum">${f.ord}</span><span><b>${esc(f.name)}</b><small>${f.items.length} itens · ${esc(f.frequency || "")}</small></span></label>`).join("")}</div>
+      <div class="row small" style="margin-top:6px"><button type="button" class="linkbtn" data-all="1">Marcar todos</button><button type="button" class="linkbtn" data-all="0">Desmarcar</button></div></div>
+    <div class="grid g2"><div><label class="f">Prazo para responder</label><select class="in" name="due_days"><option value="7">7 dias</option><option value="3">3 dias</option><option value="15">15 dias</option><option value="30">30 dias</option></select></div>
+    <div><label class="f">Recado para o franqueado (opcional)</label><input class="in" name="note" placeholder="Ex.: atenção ao armazém"></div></div>
+    <label class="small"><input type="checkbox" name="email" checked> Enviar o link também por e-mail para a unidade</label></div>`,
+    async (o, f) => {
+      const ids = [...f.querySelectorAll("[name=f]:checked")].map(x => +x.value); if (!ids.length) { toast("Escolha ao menos um formulário"); throw new Error("x"); }
+      const r = await api("/aval/requests", { method: "POST", body: { unit_id: o.unit_id, period: o.period, due_days: o.due_days, note: o.note, form_ids: ids, email: !!o.email } });
+      const unit = units.find(u => u.id === +o.unit_id);
+      shareModal(r, unit); state.avalTab = "list"; loadView();
+    }, "Criar e gerar link");
+  bg.querySelectorAll("[data-all]").forEach(b => b.onclick = () => bg.querySelectorAll("[name=f]").forEach(c => c.checked = b.dataset.all === "1"));
+}
+function shareModal(r, unit) {
+  const msg = `Olá! A franqueadora Detecta enviou a avaliação ${r.period || "da unidade"} da ${r.unit_name}. Abra no celular, marque cada item e tire as fotos na hora (não precisa instalar nada). Prazo: ${dday(r.due_at)}.\n\n${r.link}`;
+  const bg = modal("Link pronto para enviar", `<p class="small muted">Envie para o franqueado pelo WhatsApp. O link só abre esta avaliação e vale até ${dday(r.due_at)}.</p>
+    <div class="linkbox"><input class="in" readonly value="${esc(r.link)}"><button type="button" class="btn" id="cpLink">${IC.copy} Copiar</button></div>
+    <div class="row" style="margin-top:12px"><a class="btn p" href="${waLink(unit?.phone, msg)}" target="_blank" rel="noopener">${IC.wa} Enviar pelo WhatsApp</a><button type="button" class="btn" id="cpMsg">${IC.copy} Copiar mensagem</button></div>
+    ${unit?.phone ? `<p class="small muted" style="margin-top:8px">WhatsApp da unidade: ${esc(unit.phone)}</p>` : `<p class="small muted" style="margin-top:8px">A unidade não tem telefone no cadastro: o WhatsApp abre para você escolher o contato.</p>`}`, null);
+  bg.querySelector("#cpLink").onclick = () => copyText(r.link, "Link copiado");
+  bg.querySelector("#cpMsg").onclick = () => copyText(msg, "Mensagem copiada");
+  bg.querySelector("[data-x]").textContent = "Fechar";
+}
+
+async function avalDetail(id) {
+  let r; try { r = await api(`/aval/requests/${id}`); } catch { state.avalSel = null; return loadView(); }
+  const items = []; r.sheets.forEach(s => s.items.forEach(it => { if (it.active || it.answer_id) items.push({ ...it, sheet: s }); }));
+  const selKey = state.avalItem && items.find(x => x.answer_id === state.avalItem) ? state.avalItem : (items.find(x => x.answer_id && (!x.review || x.review === "corrigido") && hasAns(x)) || items.find(x => x.value === "nao") || items[0])?.answer_id;
+  const p = r.progress, editable = r.status === "em_revisao";
+  const dot = it => { const v = it.review === "nao" ? "nao" : it.value; const cls = !hasAns(it) ? "blank" : it.review === "corrigido" ? "pend" : it.review === "nova_foto" ? "redo" : v === "nao" ? "no" : it.review === "aceito" ? "ok" : v === "na" ? "na" : "pend";
+    const sym = { blank: "", redo: "!", no: "×", ok: "", na: "–", pend: "?" }[cls]; return `<span class="dot ${cls}">${cls === "ok" ? IC.check : sym}</span>`; };
+  const crit = items.filter(it => (it.review === "nao" ? "nao" : it.value) === "nao" && it.critical);
+  $("#view").innerHTML = `<div class="hd"><div><button class="linkbtn" id="avBack" style="padding:0">← Avaliações</button><h2 style="margin-top:6px">${esc(r.unit_name)}</h2>
+      <p>${esc(r.period || "")} · enviada ${dt(r.created_at)}${r.submitted_at ? ` · respondida ${dt(r.submitted_at)} por ${esc(r.signer_name || "")}` : ""} · ${p.total} itens</p></div>
+    <div class="act">${avSt(r)}<span class="pill ok">${p.review.aceito} aceitos</span>${p.review.pendente ? `<span class="pill warn">${p.review.pendente} para revisar</span>` : ""}${p.review.nova_foto ? `<span class="pill warn">${p.review.nova_foto} nova foto</span>` : ""}${p.critical_nao ? `<span class="pill bad">${p.critical_nao} crítico com Não</span>` : ""}</div></div>
+    <div class="rev">
+      <section class="card rev-list" aria-label="Itens">${r.sheets.map(s => `<div class="sec">${esc(s.form_name)}${s.subject ? " · " + esc(s.subject) : s.per !== "unidade" ? " · (sem identificação)" : ""}${s.pct != null ? ` · ${nf(s.pct)}%` : ""}</div>
+        ${s.items.filter(it => it.active || it.answer_id).map(it => `<button class="ri ${it.answer_id === selKey ? "on" : ""}" data-it="${it.answer_id}">${dot(it)}<span>${it.ord} · ${esc(it.text)}</span>${it.critical ? '<i class="crit">C</i>' : ""}</button>`).join("")}`).join("")}</section>
+      <section class="card rev-main" id="revMain"></section>
+      <aside class="rev-side">
+        <div class="card"><div class="l muted small">Nota ${r.status === "fechado" ? "final" : "parcial"}</div><div class="bignum ${tone(r.status === "fechado" ? r.pct : p.pct)}">${nf(r.status === "fechado" ? r.pct : p.pct)}</div><div class="small muted">${p.sim} Sim · ${p.nao} Não${p.critical_nao ? ` · <b class="tbad">${p.critical_nao} crítico</b>` : ""}</div></div>
+        <div class="card"><b>Plano de ação</b>${crit.length ? `<div class="pa">${crit.map(it => `<div><b>Problema:</b> ${esc(it.text)}${it.sheet.subject ? ` (${esc(it.sheet.subject)})` : ""}<br><b>Ação:</b> ${esc(it.note || it.review_comment || "definir com o franqueado")}<br><b>Prazo:</b> 30 dias</div>`).join("")}</div><p class="small muted">Ao fechar, cada item crítico com Não vira tarefa para o franqueado.</p>` : `<p class="small muted">Nenhum item crítico com Não.</p>`}</div>
+        <div class="card fg">
+          ${editable ? `<button class="btn" id="avAcceptAll" ${p.review.pendente ? "" : "disabled"}>${IC.check} Aceitar ${p.review.pendente} pendentes</button>
+            <button class="btn" id="avReturn" ${p.review.nova_foto ? "" : "disabled"}>Devolver para correção</button>
+            <button class="btn p" id="avClose">Fechar avaliação</button>` : ""}
+          ${r.status === "fechado" ? `<button class="btn" id="avReopen">Reabrir revisão</button>` : ""}
+          ${["enviado", "respondendo", "correcao"].includes(r.status) ? `<p class="small muted" style="margin:0">${r.status === "correcao" ? "Aguardando o franqueado corrigir." : "Aguardando o franqueado responder."} Prazo: ${dt(r.due_at)}${r.expired ? ' <b class="tbad">(vencido)</b>' : ""}</p>
+            <button class="btn" id="avShare">${IC.wa} Reenviar link</button><button class="btn" id="avExtend">Prorrogar prazo</button>` : ""}
+          <button class="linkbtn" id="avDel" style="color:var(--bad)">Excluir avaliação</button></div>
+      </aside></div>`;
+  $("#avBack").onclick = () => { state.avalSel = null; state.avalItem = null; loadView(); };
+  const show = aid => {
+    state.avalItem = aid; const it = items.find(x => x.answer_id === aid); if (!it) return;
+    $("#view").querySelectorAll(".ri").forEach(b => b.classList.toggle("on", +b.dataset.it === aid));
+    const v = it.review === "nao" ? "nao" : it.value;
+    const ans = it.answer === "simnao" ? (it.value ? `<span class="pill ${it.value === "sim" ? "ok" : it.value === "nao" ? "bad" : "n"}">Resposta: ${{ sim: "Sim", nao: "Não", na: "Não se aplica" }[it.value]}</span>` : '<span class="pill n">Sem resposta</span>')
+      : `<span class="pill info">${{ texto: "Texto", data: "Data", assinatura: "Assinatura" }[it.answer]}</span>`;
+    $("#revMain").innerHTML = `<div class="rv-h"><div><div class="small muted">${esc(it.sheet.form_name)}${it.sheet.subject ? " · " + esc(it.sheet.subject) : ""} · item ${it.ord}${it.critical ? ' · <b class="tbad">crítico</b>' : ""}</div><h3 class="rv-t">${esc(it.text)}</h3>${it.hint ? `<div class="small muted">${esc(it.hint)}</div>` : ""}</div>${ans}</div>
+      ${it.text_value ? `<div class="tv">${esc(it.answer === "data" ? d(it.text_value) : it.text_value)}</div>` : ""}
+      ${it.files.length ? `<div class="ev">${it.files.map(f => evFig(f, it)).join("")}</div>` : it.evidence !== "nenhuma" && it.value === "sim" ? `<div class="warnbox">${IC.alert} Item marcado como Sim sem evidência.</div>` : ""}
+      ${it.valid_until ? `<div class="small"><b>Validade:</b> ${d(it.valid_until)} ${daysTo(it.valid_until) < 30 ? `<span class="pill ${daysTo(it.valid_until) < 0 ? "bad" : "warn"}">${daysTo(it.valid_until) < 0 ? "vencido" : "vence em " + daysTo(it.valid_until) + " dias"}</span>` : ""}</div>` : ""}
+      ${it.note ? `<div class="notebox"><b>Observação do franqueado:</b> ${esc(it.note)}</div>` : ""}
+      ${it.review ? `<div class="small muted">Revisão: <b>${{ aceito: "evidência aceita", nova_foto: "nova foto pedida", corrigido: "corrigido pelo franqueado, revise de novo", nao: "marcado como Não pela franqueadora" }[it.review]}</b>${it.review_comment ? ` · "${esc(it.review_comment)}"` : ""}</div>` : ""}
+      ${editable && it.answer_id ? `<label class="f" style="margin-top:6px">Comentário para o franqueado<textarea class="in" id="rvCom" rows="2" placeholder="Ex.: tire uma foto mais próxima do rótulo">${esc(it.review_comment || "")}</textarea></label>
+        <div class="row"><button class="btn p" data-rv="aceito">${IC.check} Aceitar evidência</button><button class="btn" data-rv="nova_foto">${IC.cam} Pedir nova foto</button>${it.answer === "simnao" ? `<button class="btn" data-rv="nao" style="color:var(--bad);border-color:var(--bad-soft)">Marcar como Não</button>` : ""}${it.review ? '<button class="linkbtn" data-rv="">desfazer</button>' : ""}</div>` : ""}`;
+    $("#revMain").querySelectorAll("[data-rv]").forEach(b => b.onclick = async () => {
+      const rv = b.dataset.rv || null; const comment = $("#rvCom")?.value || "";
+      await api(`/aval/answers/${it.answer_id}/review`, { method: "POST", body: { review: rv, comment } });
+      const next = items.find(x => x.answer_id && x.answer_id !== it.answer_id && (!x.review || x.review === "corrigido") && hasAns(x) && items.indexOf(x) > items.indexOf(it));
+      state.avalItem = rv && next ? next.answer_id : it.answer_id; avalDetail(id);
+    });
+  };
+  $("#view").querySelectorAll(".ri").forEach(b => b.onclick = () => show(+b.dataset.it));
+  if (selKey) show(selKey);
+  const bind = (sel, fn) => { const b = $(sel); if (b) b.onclick = fn; };
+  bind("#avAcceptAll", async () => { const x = await api(`/aval/requests/${id}/accept-pending`, { method: "POST" }); toast(`${x.accepted} evidências aceitas`); avalDetail(id); });
+  bind("#avReturn", async () => { if (!confirm(`Devolver ao franqueado para refazer ${p.review.nova_foto} item(ns)? Ele recebe o aviso e o prazo ganha mais 3 dias.`)) return; await api(`/aval/requests/${id}`, { method: "PATCH", body: { action: "correcao" } }); toast("Devolvida para correção"); avalDetail(id); });
+  bind("#avClose", async () => { if (!confirm(`Fechar a avaliação com nota ${nf(p.pct)}%?${p.critical_nao ? ` ${p.critical_nao} item(ns) crítico(s) viram plano de ação.` : ""}`)) return; const x = await api(`/aval/requests/${id}/close`, { method: "POST", body: {} }); toast(`Avaliação fechada${x.tasks_created ? ` · ${x.tasks_created} ação(ões) criada(s)` : ""}`); avalDetail(id); });
+  bind("#avReopen", async () => { await api(`/aval/requests/${id}`, { method: "PATCH", body: { action: "reabrir" } }); avalDetail(id); });
+  bind("#avExtend", async () => { const dd = prompt("Prorrogar por quantos dias?", "3"); if (!dd) return; await api(`/aval/requests/${id}`, { method: "PATCH", body: { extend_days: +dd } }); toast("Prazo prorrogado"); avalDetail(id); });
+  bind("#avShare", async () => { const units = await api("/units"); shareModal({ ...r, link: r.link }, units.find(u => u.id === r.unit_id)); });
+  bind("#avDel", async () => { if (!confirm("Excluir esta avaliação e todas as fotos? Não dá para desfazer.")) return; await api(`/aval/requests/${id}`, { method: "DELETE" }); state.avalSel = null; toast("Avaliação excluída"); loadView(); });
+}
+const hasAns = it => !!(it.value || it.text_value || it.files.length);
+function evFig(f, it = {}) {
+  const m = f.meta || {}, src = `/api/aval/files/${f.id}`;
+  const when = m.taken_at || m.received_at; const gps = m.lat != null ? `<a href="https://www.google.com/maps?q=${m.lat},${m.lng}" target="_blank" rel="noopener">${IC.pin} ver no mapa${m.acc ? ` (±${m.acc} m)` : ""}</a>` : '<span class="tbad">sem localização</span>';
+  const media = f.mime.startsWith("image/") ? `<a href="${src}" target="_blank"><img src="${src}" alt="Evidência"></a>` : f.mime.startsWith("video/") ? `<video src="${src}" controls preload="metadata"></video>` : `<a class="doc" href="${src}" target="_blank">${IC.file}<span>${esc(f.filename)}</span></a>`;
+  return `<figure>${media}<figcaption>${when ? new Date(when).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : ""} · ${m.source === "camera" ? "câmera" : m.source === "assinatura" ? "assinatura na tela" : it.evidence === "foto" ? '<span class="tbad">arquivo da galeria</span>' : "arquivo enviado"} · ${gps}</figcaption></figure>`;
+}
+
+function formEditor(f) {
+  const its = f.items.map(i => ({ ...i }));
+  const row = (it, i) => `<tr data-i="${i}"><td class="num">${i + 1}</td><td><input class="in" name="text" value="${esc(it.text || "")}" style="min-width:240px"><input class="in small" name="hint" value="${esc(it.hint || "")}" placeholder="Dica para o franqueado (opcional)" style="margin-top:4px;min-height:32px"></td>
+    <td><select class="in" name="answer">${[["simnao", "Sim / Não"], ["texto", "Texto"], ["data", "Data"], ["assinatura", "Assinatura"]].map(([k, n]) => `<option value="${k}" ${it.answer === k ? "selected" : ""}>${n}</option>`).join("")}</select></td>
+    <td><select class="in" name="evidence">${[["foto", "Foto"], ["documento", "Documento"], ["nenhuma", "Nenhuma"]].map(([k, n]) => `<option value="${k}" ${it.evidence === k ? "selected" : ""}>${n}</option>`).join("")}</select></td>
+    <td style="text-align:center"><input type="checkbox" name="needs_validity" ${it.needs_validity ? "checked" : ""}></td><td style="text-align:center"><input type="checkbox" name="critical" ${it.critical ? "checked" : ""}></td>
+    <td class="nw"><button type="button" class="btn s" data-up aria-label="Subir">${IC.up}</button><button type="button" class="btn s" data-del aria-label="Remover">${IC.x}</button></td></tr>`;
+  const bg = modal(`Formulário ${f.ord} · ${esc(f.name)}`, `<div class="fg"><div class="grid g2"><div><label class="f">Nome</label><input class="in" name="name" value="${esc(f.name)}" required></div><div><label class="f">Quando enviar</label><input class="in" name="frequency" value="${esc(f.frequency || "")}"></div></div>
+    <div><label class="f">Orientação</label><textarea class="in" name="description" rows="2">${esc(f.description || "")}</textarea></div>
+    <div class="tw"><table id="fItems"><tr><th>#</th><th>Item</th><th>Resposta</th><th>Evidência</th><th>Validade</th><th>Crítico</th><th></th></tr>${its.map(row).join("")}</table></div>
+    <div class="row"><button type="button" class="btn s" id="fAdd">${IC.plus} Item</button><label class="small"><input type="checkbox" name="active" ${f.active ? "checked" : ""}> Formulário ativo</label></div>
+    <p class="small muted">Mudanças valem para as próximas avaliações. As já enviadas mantêm os itens originais.</p></div>`,
+    async (o, form) => {
+      const items = [...form.querySelectorAll("#fItems tr[data-i]")].map(tr => { const g = n => tr.querySelector(`[name=${n}]`); return { id: its[+tr.dataset.i]?.id, text: g("text").value, hint: g("hint").value, answer: g("answer").value, evidence: g("evidence").value, needs_validity: g("needs_validity").checked, critical: g("critical").checked }; });
+      await api(`/aval/forms/${f.id}`, { method: "PUT", body: { name: o.name, frequency: o.frequency, description: o.description, active: !!o.active, items } }); toast("Formulário salvo"); loadView();
+    });
+  bg.querySelector(".modal").style.maxWidth = "980px";
+  const tbl = bg.querySelector("#fItems");
+  bg.querySelector("#fAdd").onclick = () => { its.push({ text: "", answer: "simnao", evidence: "foto" }); tbl.insertAdjacentHTML("beforeend", row(its[its.length - 1], its.length - 1)); };
+  tbl.addEventListener("click", e => { const tr = e.target.closest("tr[data-i]"); if (!tr) return; if (e.target.closest("[data-del]")) tr.remove(); else if (e.target.closest("[data-up]") && tr.previousElementSibling?.dataset.i) tr.parentNode.insertBefore(tr, tr.previousElementSibling); });
+}
+
+/* =====================================================================
+   NOTA MENSAL (Manual de Gestão)
+   ===================================================================== */
+views.gest = async () => {
+  const m = state.gestMonth || (() => { const t = new Date(); t.setDate(1); t.setMonth(t.getMonth() - 1); return t.toISOString().slice(0, 7); })(); // padrão: mês anterior (nota lançada até o dia 10)
+  const g = await api(`/gestao?month=${m}`); const cfg = g.config;
+  if (!isNet()) {
+    const me = g.rows[0]; const hist = me ? await api(`/gestao/history/${me.unit_id}`) : [];
+    $("#view").innerHTML = `<div class="hd"><div><div class="eyebrow">Manual de Gestão</div><h2>Minha nota mensal</h2><p>A franqueadora lança a nota até o dia 10. Ela soma ${cfg.pilares.length} pilares com pesos diferentes.</p></div><div class="act"><input class="in" type="month" id="gMonth" value="${m}" style="width:auto"></div></div>
+      <div class="grid dash2"><div class="card hero"><div class="hero-l"><div class="l">Nota de ${monthLabel(m)}</div><div class="hero-v">${nf(me?.nota)}</div>${lvl(me?.nivel, true)}${me?.obs ? `<p class="small">${esc(me.obs)}</p>` : ""}</div><div class="hero-r">${pilaresHtml(cfg.pilares, me?.scores || {})}</div></div>
+      <div class="card"><h3>Últimos meses</h3>${histChart(hist, cfg)}</div></div>`;
+    $("#gMonth").onchange = e => { state.gestMonth = e.target.value; loadView(); };
+    return;
+  }
+  const pl = cfg.pilares;
+  $("#view").innerHTML = `<div class="hd"><div><div class="eyebrow">Manual de Gestão</div><h2>Nota mensal das unidades</h2><p>Lance a nota de 0 a 100 em cada pilar. O sistema calcula a nota final pelos pesos e define o nível. O pilar Padrão sugere a nota da última avaliação fechada.</p></div>
+    <div class="act"><input class="in" type="month" id="gMonth" value="${m}" style="width:auto">${can("security", 2) ? `<button class="btn" id="gCfg">Pilares e níveis</button>` : ""}</div></div>
+    <div class="card" style="padding:0;overflow:hidden"><div class="tw"><table class="gtab"><tr><th>Unidade</th>${pl.map(p => `<th title="${esc(p.desc || "")}">${esc(p.name)}<br><span class="muted" style="text-transform:none;letter-spacing:0">peso ${p.weight}</span></th>`).join("")}<th>Nota</th><th>Nível</th><th></th></tr>
+      ${g.rows.map(r => `<tr data-u="${r.unit_id}"><td><b>${esc(r.unit_name)}</b>${r.prev != null ? `<div class="small muted">mês anterior ${nf(r.prev)}</div>` : ""}</td>
+        ${pl.map(p => `<td><input class="in num sc" type="number" min="0" max="100" step="1" name="${p.key}" value="${r.scores[p.key] ?? ""}" ${g.can_edit ? "" : "disabled"} placeholder="${p.key === "p5" && r.padrao_sugerido != null ? nf(r.padrao_sugerido) : ""}">${p.key === "p5" && r.padrao_sugerido != null ? `<button type="button" class="linkbtn small" data-sug="${r.padrao_sugerido}">usar ${nf(r.padrao_sugerido)}</button>` : ""}</td>`).join("")}
+        <td><b class="gn">${nf(r.nota)}</b></td><td class="gl">${lvl(r.nivel)}</td>
+        <td class="nw">${g.can_edit ? `<button class="btn s" data-obs title="Observação">${IC.text}</button><button class="btn s p" data-save>Salvar</button>` : ""}</td></tr>`).join("")}</table></div></div>
+    <p class="small muted" style="margin-top:10px">Faixas: Diamante ≥ ${cfg.niveis.diamante} · Ouro ≥ ${cfg.niveis.ouro} · Prata ≥ ${cfg.niveis.prata} · abaixo disso, Atenção. Pilar em branco não entra na conta.</p>`;
+  $("#gMonth").onchange = e => { state.gestMonth = e.target.value; loadView(); };
+  const calc = tr => { let s = 0, w = 0; pl.forEach(p => { const v = tr.querySelector(`[name=${p.key}]`).value; if (v !== "") { s += Math.min(100, Math.max(0, +v)) * p.weight; w += p.weight; } }); return w ? Math.round(s / w * 10) / 10 : null; };
+  $("#view").querySelectorAll("tr[data-u]").forEach(tr => {
+    const r = g.rows.find(x => x.unit_id === +tr.dataset.u); let obs = r.obs || "";
+    tr.querySelectorAll(".sc").forEach(i => i.oninput = () => { const v = calc(tr); tr.querySelector(".gn").textContent = nf(v); tr.querySelector(".gl").innerHTML = lvl(nivelJs(v, cfg)); tr.classList.add("dirty"); });
+    tr.querySelector("[data-sug]")?.addEventListener("click", e => { const i = tr.querySelector("[name=p5]"); i.value = Math.round(+e.target.dataset.sug); i.oninput(); });
+    const ob = tr.querySelector("[data-obs]"); if (ob) ob.onclick = () => { const v = prompt(`Observação para ${r.unit_name} (aparece para o franqueado):`, obs); if (v !== null) { obs = v; tr.classList.add("dirty"); } };
+    const sv = tr.querySelector("[data-save]"); if (sv) sv.onclick = async () => { const scores = {}; pl.forEach(p => scores[p.key] = tr.querySelector(`[name=${p.key}]`).value); const x = await api(`/gestao/${r.unit_id}/${m}`, { method: "PUT", body: { scores, obs } }); tr.classList.remove("dirty"); toast(`${r.unit_name}: ${nf(x.nota)} · ${LV[x.nivel] || "sem nota"}`); };
+  });
+  const cb = $("#gCfg"); if (cb) cb.onclick = () => cfgModal(cfg);
+};
+const histChart = (h, cfg) => h.length ? `<div class="hc">${h.map(x => `<div class="hb"><span class="hv">${nf(x.nota)}</span><i class="${tone(x.nota)}" style="height:${Math.max(4, x.nota || 0)}%"></i><small>${new Date(x.month + "-15T12:00").toLocaleDateString("pt-BR", { month: "short" }).replace(".", "")}</small></div>`).join("")}</div>` : '<div class="empty small">Sem histórico ainda.</div>';
+function cfgModal(cfg) {
+  const row = (p, i) => `<tr data-i="${i}"><td><input class="in" name="name" value="${esc(p.name || "")}"></td><td><input class="in num" name="weight" type="number" min="0" max="100" value="${p.weight ?? 20}" style="width:80px"></td><td><input class="in" name="desc" value="${esc(p.desc || "")}"></td></tr>`;
+  const bg = modal("Pilares e níveis do Manual de Gestão", `<div class="fg"><div class="tw"><table id="pTbl"><tr><th>Pilar</th><th>Peso</th><th>O que mede</th></tr>${cfg.pilares.map(row).join("")}</table></div>
+    <button type="button" class="btn s" id="pAdd" style="justify-self:start">${IC.plus} Pilar</button>
+    <div class="grid g3"><div><label class="f">Diamante a partir de</label><input class="in" name="diamante" type="number" value="${cfg.niveis.diamante}"></div><div><label class="f">Ouro a partir de</label><input class="in" name="ouro" type="number" value="${cfg.niveis.ouro}"></div><div><label class="f">Prata a partir de</label><input class="in" name="prata" type="number" value="${cfg.niveis.prata}"></div></div>
+    <p class="small muted">Os pesos não precisam somar 100: a nota é a média ponderada. Para tirar um pilar, apague o nome.</p></div>`,
+    async (o, f) => { const pilares = [...f.querySelectorAll("#pTbl tr[data-i]")].map(tr => ({ name: tr.querySelector("[name=name]").value, weight: +tr.querySelector("[name=weight]").value, desc: tr.querySelector("[name=desc]").value }));
+      await api("/gestao/config", { method: "PUT", body: { pilares, niveis: { diamante: +o.diamante, ouro: +o.ouro, prata: +o.prata } } }); toast("Pilares atualizados"); loadView(); });
+  bg.querySelector(".modal").style.maxWidth = "760px";
+  bg.querySelector("#pAdd").onclick = () => { const t = bg.querySelector("#pTbl"); t.insertAdjacentHTML("beforeend", row({ name: "", weight: 10 }, t.rows.length)); };
+}
+
+/* =====================================================================
+   EM BREVE (Etapa 2): Central de Conhecimento e Assistente IA
+   ===================================================================== */
+const soonView = (title, eyebrow, text, feats) => async () => {
+  $("#view").innerHTML = `<div class="hd"><div><div class="eyebrow">${eyebrow} · em construção</div><h2>${title}</h2><p>${text}</p></div></div>
+    <div class="grid g3">${feats.map(([t, d]) => `<div class="card soon-c"><b>${t}</b><p class="small muted">${d}</p></div>`).join("")}</div>
+    <div class="card" style="margin-top:16px"><p class="small" style="margin:0">Esta tela entra na Etapa 2, junto com a assistente no WhatsApp. Para ligar: chave do Groq, número novo com WhatsApp (QR Code) e a pessoa da franqueadora que recebe as dúvidas sem resposta.</p></div>`;
+};
+views.kb = soonView("Central de Conhecimento", "Base da assistente", "Todos os manuais, vídeos, PDFs e modelos da rede num lugar só. A assistente do WhatsApp responde a partir daqui, citando a fonte.", [
+  ["Manuais e vídeos", "Envie PowerPoint, PDF, Word ou vídeo. O sistema lê e divide em trechos para a assistente."],
+  ["Fonte em toda resposta", "Cada resposta cita o manual e o slide ou o vídeo e o minuto."],
+  ["Revisão automática", "Manual atualizado manda as respostas ligadas a ele para revisão."],
+  ["FAQ da Rede", "Respostas aprovadas são reaproveitadas quando outra unidade pergunta a mesma coisa."],
+  ["Dúvidas sem resposta", "Fila da franqueadora com prazo de 4 horas úteis."],
+  ["Pesquisa 1-2-3", "No fim de cada conversa: resolveu? Sim, em parte ou não."]]);
+views.ia = soonView("Assistente IA", "WhatsApp dos franqueados", "Assistente no WhatsApp que tira dúvidas dos franqueados com base nos manuais da rede. Entende áudio e responde em texto, e em áudio com a voz Francisca quando o franqueado manda áudio.", [
+  ["Só números cadastrados", "Quem não está na lista recebe só a mensagem padrão."],
+  ["Conversas no painel", "Histórico por unidade, com as fontes usadas em cada resposta."],
+  ["Encaminhamento", "Contrato, preço fora do padrão, acidente e fiscalização vão direto para uma pessoa."],
+  ["Indicadores", "Dúvidas resolvidas pela IA, avaliação, assuntos mais perguntados e uso por unidade."],
+  ["Lembretes do Manual de Gestão", "Reporte até o dia 5, prazo do plano de ação e avaliações vencendo."],
+  ["Custo zero no início", "Evolution API (QR Code) e Groq grátis. Troca para Claude Haiku se precisar."]]);

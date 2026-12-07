@@ -18,8 +18,9 @@ const pill = st => { const m = { aberto: "warn", aberta: "warn", andamento: "inf
 const can = (mod, a = 0) => !!state.me?.perms?.[mod]?.[a];
 const isNet = () => state.me?.scope === "network";
 
+const SV = (p, cls = "i") => `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true">${p}</svg>`;
 const I = {
-  dash: '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9"/><rect x="14" y="3" width="7" height="5"/><rect x="14" y="12" width="7" height="9"/><rect x="3" y="16" width="7" height="5"/></svg>',
+  dash: '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>',
   units: '<svg viewBox="0 0 24 24"><path d="M3 21h18M5 21V7l7-4 7 4v14M9 21v-6h6v6"/></svg>',
   tk: '<svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z"/></svg>',
   com: '<svg viewBox="0 0 24 24"><path d="M3 11l18-8-8 18-2-8-8-2z"/></svg>',
@@ -28,14 +29,35 @@ const I = {
   soon: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>',
   chk: '<svg viewBox="0 0 24 24"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2h11"/></svg>',
   uni: '<svg viewBox="0 0 24 24"><path d="M22 10L12 5 2 10l10 5 10-5z"/><path d="M6 12v5c3 3 9 3 12 0v-5"/></svg>',
+  aval: '<svg viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 3v2h6V3"/><path d="M9 12l2 2 4-4"/></svg>',
+  gest: '<svg viewBox="0 0 24 24"><path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 01-10 0z"/><path d="M17 5h3v2a3 3 0 01-3 3M7 5H4v2a3 3 0 003 3"/></svg>',
+  kb: '<svg viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 016.5 17H20V3H6.5A2.5 2.5 0 004 5.5z"/><path d="M4 19.5A2.5 2.5 0 006.5 22H20v-5"/></svg>',
+  ia: '<svg viewBox="0 0 24 24"><path d="M21 12a8 8 0 01-11.6 7.1L4 20l1-4.4A8 8 0 1121 12z"/><path d="M9 11h.01M12 11h.01M15 11h.01"/></svg>',
+  out: '<svg viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4M16 17l5-5-5-5M21 12H9"/></svg>',
+};
+/* ícones pequenos usados dentro dos botões e textos (sem emoji) */
+const IC = {
+  menu: SV('<path d="M3 6h18M3 12h18M3 18h18"/>'), clip: SV('<path d="M21 11l-8.5 8.5a5 5 0 01-7-7L14 4a3.5 3.5 0 015 5l-8.5 8.5a2 2 0 01-3-3L15 7"/>'),
+  file: SV('<path d="M14 3H6a2 2 0 00-2 2v14a2 2 0 002 2h12a2 2 0 002-2V9z"/><path d="M14 3v6h6"/>'), cam: SV('<path d="M3 8a2 2 0 012-2h2l2-2h6l2 2h2a2 2 0 012 2v10a2 2 0 01-2 2H5a2 2 0 01-2-2z"/><circle cx="12" cy="13" r="3.5"/>'),
+  check: SV('<path d="M20 6L9 17l-5-5"/>'), x: SV('<path d="M18 6L6 18M6 6l12 12"/>'), up: SV('<path d="M12 19V5M5 12l7-7 7 7"/>'), down: SV('<path d="M12 5v14M19 12l-7 7-7-7"/>'),
+  plus: SV('<path d="M12 5v14M5 12h14"/>'), link: SV('<path d="M10 13a5 5 0 007.5.5l3-3a5 5 0 00-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 00-7.5-.5l-3 3a5 5 0 007 7l1.7-1.7"/>'),
+  wa: SV('<path d="M3 21l1.6-4.7A9 9 0 1112 21a9 9 0 01-4.4-1.1z"/><path d="M9 9.5c0 3 2.5 5.5 5.5 5.5l1.2-1.4-1.9-1-1 .8a4 4 0 01-2.2-2.2l.8-1-1-1.9z"/>'),
+  alert: SV('<path d="M10.3 3.9L1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0zM12 9v4M12 17h.01"/>'), clock: SV('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'),
+  upl: SV('<path d="M12 16V4M6 10l6-6 6 6M4 20h16"/>'), dl: SV('<path d="M12 4v12M6 10l6 6 6-6M4 20h16"/>'), expand: SV('<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>'),
+  folder: SV('<path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/>'), video: SV('<rect x="3" y="6" width="13" height="12" rx="2"/><path d="M16 10l5-3v10l-5-3"/>'),
+  text: SV('<path d="M4 6h16M4 12h16M4 18h10"/>'), ext: SV('<path d="M14 4h6v6M20 4l-9 9M19 14v5a1 1 0 01-1 1H5a1 1 0 01-1-1V6a1 1 0 011-1h5"/>'),
+  copy: SV('<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 01-1-1V4a1 1 0 011-1h10a1 1 0 011 1v1"/>'), pin: SV('<path d="M12 21s-7-6.1-7-11a7 7 0 0114 0c0 4.9-7 11-7 11z"/><circle cx="12" cy="10" r="2.5"/>'),
+  star: SV('<path d="M12 3l2.8 5.7 6.2.9-4.5 4.4 1 6.2L12 17.3 6.5 20.2l1-6.2L3 9.6l6.2-.9z"/>'), eye: SV('<path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/>'),
+  party: SV('<path d="M4 20l5-14 9 9z"/><path d="M14 4l1 2M19 9l2-1M17 3l-1 3"/>'),
 };
 const NAV = [
   { g: "Visão geral", items: [["dash", "Painel", I.dash, "dash"], ["units", "Unidades", I.units, "units"]] },
-  { g: "Operação", items: [["tk", "Chamados (SAF)", I.tk, "tickets"], ["com", "Comunicados", I.com, "comms"], ["task", "Tarefas", I.task, "tasks"], ["chk", "Checklist", I.chk, "checklist"]] },
-  { g: "Pessoas", items: [["uni", "Universidade", I.uni, "university"]] },
+  { g: "Gestão da rede", items: [["aval", "Avaliações", I.aval, "aval"], ["gest", "Nota mensal", I.gest, "dash"], ["chk", "Checklist", I.chk, "checklist"], ["task", "Tarefas", I.task, "tasks"]] },
+  { g: "Atendimento", items: [["tk", "Chamados (SAF)", I.tk, "tickets"], ["com", "Comunicados", I.com, "comms"]] },
+  { g: "Conhecimento", items: [["uni", "Universidade", I.uni, "university"], ["kb", "Central de Conhecimento", I.kb, "soon"], ["ia", "Assistente IA", I.ia, "soon"]] },
   { g: "Configuração", items: [["sec", "Usuários e segurança", I.sec, "users"]] },
-  { g: "Próximas fases", items: [["soon", "Expansão, Implantação, Disco Virtual…", I.soon, "dash"]] },
 ];
+const NAV_SOON = ["kb", "ia"];
 const titles = Object.fromEntries(NAV.flatMap(g => g.items.map(([k, n]) => [k, n])));
 
 /* ---------- Shell ---------- */
@@ -44,15 +66,15 @@ function render() {
   if (!state.me) { root.innerHTML = loginView(); bindLogin(); return; }
   root.innerHTML = `<div class="app">
     <aside class="sb" id="sb"><div class="logo"><div class="mark">D</div><div><b>Detecta Rede</b><small>Gestão da rede de franquias</small></div></div><div class="brand"><img src="/logo-detecta.png" alt="Detecta — Manejo e Controle Integrado de Pragas Urbanas"></div>
-      ${NAV.map(g => { const items = g.items.filter(([k, , , mod]) => mod === "dash" || can(mod)); return items.length ? `<div class="grp"><span>${g.g}</span>${items.map(([k, n, ic]) => `<button class="nav ${k === state.view ? "on" : ""}" data-k="${k}">${ic}<span>${k === "units" && !isNet() ? "Minha unidade" : n}</span>${state.counts?.[k] ? `<span class="cnt">${state.counts[k]}</span>` : ""}</button>`).join("")}</div>` : ""; }).join("")}
-      <div class="grp" style="margin-top:auto"><button class="nav" id="logout">⎋ <span>Sair</span></button></div></aside>
+      ${NAV.map(g => { const items = g.items.filter(([k, , , mod]) => mod === "dash" || mod === "aval" || (mod === "soon" && isNet()) || can(mod)); return items.length ? `<div class="grp"><span>${g.g}</span>${items.map(([k, n, ic]) => `<button class="nav ${k === state.view ? "on" : ""}" data-k="${k}">${ic}<span>${k === "units" && !isNet() ? "Minha unidade" : n}</span>${state.counts?.[k] ? `<span class="cnt">${state.counts[k]}</span>` : ""}${NAV_SOON.includes(k) ? '<span class="soon">em breve</span>' : ""}</button>`).join("")}</div>` : ""; }).join("")}
+      <div class="grp" style="margin-top:auto"><button class="nav" id="logout">${I.out}<span>Sair</span></button></div></aside>
     <div class="overlay" id="ov"></div>
-    <div class="main"><header class="top"><button class="burger" id="burger" aria-label="Menu">☰</button>
-      <div class="crumb">Detecta Rede · ${esc(state.me.role_name)}${state.me.unit_name ? " · " + esc(state.me.unit_name) : ""}<b>${titles[state.view]}</b></div>
-      <div class="search" style="min-width:0"></div>
+    <div class="main"><header class="top"><button class="burger" id="burger" aria-label="Menu">${IC.menu}</button>
+      <div class="crumb">${esc(state.me.role_name)}${state.me.unit_name ? " · " + esc(state.me.unit_name) : ""}<b>${titles[state.view]}</b></div>
+      <div style="margin-left:auto"></div>
       <button class="avatar" id="meBtn" title="Minha conta" style="border:0;cursor:pointer">${esc(state.me.name.split(" ").map(x => x[0]).slice(0, 2).join("").toUpperCase())}</button></header>
     <main class="content" id="view"><div class="empty">Carregando…</div></main></div></div>`;
-  $("#sb").addEventListener("click", e => { const b = e.target.closest(".nav"); if (!b) return; if (b.id === "logout") return logout(); go(b.dataset.k); });
+  $("#sb").addEventListener("click", e => { const b = e.target.closest(".nav"); if (!b) return; if (b.id === "logout") return logout(); state.avalSel = null; state.avalItem = null; go(b.dataset.k); });
   $("#burger").onclick = () => { $("#sb").classList.add("open"); $("#ov").classList.add("open"); };
   $("#ov").onclick = closeSb; $("#meBtn").onclick = accountModal;
   loadView();
@@ -207,9 +229,9 @@ views.tk = async () => {
     $("#tkDetail").innerHTML = `<h3>#${t.id} · ${esc(t.title)} <span class="sub">${esc(t.unit_name)} · ${esc(t.category || "sem categoria")} · prioridade ${t.priority} · SLA ${t.opener_role && ["franqueado", "tecnico"].includes(t.opener_role) ? `${t.sla_hours || 8}h (franqueadora responde)` : `${t.sla_unit_hours || 24}h (franqueado responde)`} · aberto ${dt(t.created_at)}</span></h3>
       ${attHtml(t, (t.attachments || []).filter(a => !a.message_id))}
       <div class="chat">${t.messages.map(m => { const mine = m.user_id === state.me.id; return `<div class="msg ${mine ? "me" : ""}" ${m.internal ? 'style="border:1px dashed var(--warn)"' : ""}>${esc(m.body)}${attHtml(t, (t.attachments || []).filter(a => a.message_id === m.id))}<small>${esc(m.user_name || "")}${m.internal ? " · nota interna" : ""} · ${dt(m.created_at)}</small></div>`; }).join("") || '<div class="empty">Sem mensagens.</div>'}</div>
-      ${t.status !== "resolvido" && can("tickets", 1) ? `<form id="tkMsgForm" class="row" style="margin-top:10px;flex-wrap:wrap"><input class="in" name="body" placeholder="Escreva uma resposta…" required style="flex:1;min-width:200px">${isNet() ? '<label class="small" style="white-space:nowrap"><input type="checkbox" name="internal"> interna</label>' : ""}<label class="btn s" title="Anexar foto ou PDF">📎<input type="file" name="files" multiple accept="image/*,.pdf" style="display:none"></label><button class="btn p">Enviar</button></form>` : ""}
+      ${t.status !== "resolvido" && can("tickets", 1) ? `<form id="tkMsgForm" class="row" style="margin-top:10px;flex-wrap:wrap"><input class="in" name="body" placeholder="Escreva uma resposta…" required style="flex:1;min-width:200px">${isNet() ? '<label class="small" style="white-space:nowrap"><input type="checkbox" name="internal"> interna</label>' : ""}<label class="btn s" title="Anexar foto ou PDF">${IC.clip}<input type="file" name="files" multiple accept="image/*,.pdf" style="display:none"></label><button class="btn p">Enviar</button></form>` : ""}
       <div class="row" style="margin-top:10px">${pill(t.status)}${can("tickets", 2) && t.status !== "resolvido" ? `<select class="in" id="tkStatus" style="width:auto">${["aberto", "andamento", "aguardando", "resolvido"].map(s => `<option value="${s}" ${t.status === s ? "selected" : ""}>${s}</option>`).join("")}</select><button class="btn s" id="tkTask">Criar tarefa</button>` : ""}${t.status === "resolvido" && can("tickets", 2) ? `<button class="btn s" id="tkReopen">Reabrir</button>` : ""}</div>`;
-    const f = $("#tkMsgForm"); if (f) { const fi = f.querySelector("[name=files]"); fi.onchange = () => { fi.parentElement.textContent = fi.files.length ? `📎 ${fi.files.length}` : "📎"; fi.parentElement.appendChild(fi); };
+    const f = $("#tkMsgForm"); if (f) { const fi = f.querySelector("[name=files]"); fi.onchange = () => { fi.parentElement.innerHTML = fi.files.length ? `${IC.clip} ${fi.files.length}` : IC.clip; fi.parentElement.appendChild(fi); };
       f.onsubmit = async e => { e.preventDefault(); const o = Object.fromEntries(new FormData(f)); const m = await api(`/tickets/${t.id}/messages`, { method: "POST", body: { body: o.body, internal: !!o.internal } }); await uploadFiles(t.id, fi.files, m.id); detail(t.id); }; }
     const s = $("#tkStatus"); if (s) s.onchange = async () => { await api(`/tickets/${t.id}`, { method: "PATCH", body: { status: s.value } }); toast("Status atualizado"); loadView(); };
     const rb = $("#tkReopen"); if (rb) rb.onclick = async () => { await api(`/tickets/${t.id}`, { method: "PATCH", body: { status: "andamento" } }); loadView(); };
@@ -237,7 +259,7 @@ async function uploadFiles(ticketId, files, messageId) {
 }
 const attHtml = (t, list) => list.length ? `<div class="row" style="gap:6px;flex-wrap:wrap;margin-top:6px">${list.map(a => a.mime.startsWith("image/")
   ? `<a href="/api/tickets/${t.id}/attachments/${a.id}" target="_blank" title="${esc(a.filename)}"><img src="/api/tickets/${t.id}/attachments/${a.id}" alt="${esc(a.filename)}" style="height:72px;max-width:120px;object-fit:cover;border-radius:8px;border:1px solid var(--line)"></a>`
-  : `<a class="btn s" href="/api/tickets/${t.id}/attachments/${a.id}" target="_blank">📄 ${esc(a.filename)}</a>`).join("")}</div>` : "";
+  : `<a class="btn s" href="/api/tickets/${t.id}/attachments/${a.id}" target="_blank">${IC.file} ${esc(a.filename)}</a>`).join("")}</div>` : "";
 const fileInput = (name = "files") => `<div><label class="f">Anexos (fotos ou PDF, até 10 MB cada)</label><input class="in" type="file" name="${name}" multiple accept="image/*,.pdf"></div>`;
 
 /* Categorias de chamado + SLA (franqueadora) */
@@ -261,7 +283,7 @@ views.com = async () => {
   $("#view").innerHTML = hd("Comunicados", "Mensagens oficiais com confirmação de leitura: a franqueadora sabe quem leu e quando.", can("comms", 1) ? `<button class="btn p" id="newCom">+ Novo comunicado</button>` : "") +
     `<div class="card">${list.length ? list.map(c => `<div class="post"><b>${esc(c.title)}</b><div class="m">${esc(c.author_name || "")} · ${dt(c.published_at)} · para: ${c.audience === "all" ? "toda a rede" : c.audience === "hq" ? "franqueadora" : "unidades selecionadas"}</div><p class="md" style="margin:0 0 8px">${esc(c.body)}</p>
       <div class="row" style="gap:8px">${can("comms", 2) ? `<div class="bar" style="width:160px"><i class="${c.reads >= c.target ? "ok" : ""}" style="width:${c.target ? Math.min(100, c.reads / c.target * 100) : 0}%"></i></div><span class="small num">${c.reads}/${c.target} confirmaram</span><button class="btn s" data-reads="${c.id}">Ver quem leu</button>` : ""}
-      ${c.read_by_me ? '<span class="pill ok">✓ Ciência confirmada</span>' : `<button class="btn p s" data-ack="${c.id}">Confirmar leitura</button>`}</div></div>`).join("") : '<div class="empty">Nenhum comunicado publicado.</div>'}</div>`;
+      ${c.read_by_me ? `<span class="pill ok">${IC.check} Ciência confirmada</span>` : `<button class="btn p s" data-ack="${c.id}">Confirmar leitura</button>`}</div></div>`).join("") : '<div class="empty">Nenhum comunicado publicado.</div>'}</div>`;
   $("#view").onclick = async e => {
     const a = e.target.closest("[data-ack]"); if (a) { await api(`/comms/${a.dataset.ack}/ack`, { method: "POST" }); toast("Ciência registrada"); return loadView(); }
     const r = e.target.closest("[data-reads]"); if (r) { const rows = await api(`/comms/${r.dataset.reads}/reads`); modal("Confirmações de leitura", `<div class="tw"><table><tr><th>Usuário</th><th>Unidade</th><th>Leu em</th></tr>${rows.map(x => `<tr><td>${esc(x.name)}</td><td>${esc(x.unit_name || "Franqueadora")}</td><td>${x.read_at ? dt(x.read_at) : '<span class="pill warn">pendente</span>'}</td></tr>`).join("")}</table></div>`, null); }

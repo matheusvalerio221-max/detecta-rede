@@ -8,6 +8,8 @@ import { migrate } from "./db.js";
 import { loadUser } from "./auth.js";
 import { routes } from "./routes.js";
 import "./modules.js"; // Checklist, Universidade, arquivos
+import { initAval } from "./aval.js"; // Avaliações por link com evidência
+import { initGestao } from "./gestao.js"; // Manual de Gestão: nota mensal, níveis, painel
 import { startMailer } from "./mail.js";
 import { resumeMedia } from "./media.js";
 import { seedIfEmpty } from "./seed.js";
@@ -74,8 +76,9 @@ const server = http.createServer(async (req, res) => {
     }
     // estáticos + SPA
     let file = path.join(PUBLIC, path.normalize(url.pathname).replace(/^(\.\.[\/\\])+/, ""));
-    if (!file.startsWith(PUBLIC) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(PUBLIC, "index.html");
-    res.writeHead(200, { "Content-Type": MIME[path.extname(file)] || "application/octet-stream", "Cache-Control": file.endsWith("index.html") ? "no-cache" : "public, max-age=3600" });
+    if (/^\/f\/[\w-]{16,}\/?$/.test(url.pathname)) file = path.join(PUBLIC, "form.html"); // link da avaliação (celular do franqueado)
+    else if (!file.startsWith(PUBLIC) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(PUBLIC, "index.html");
+    res.writeHead(200, { "Content-Type": MIME[path.extname(file)] || "application/octet-stream", "Cache-Control": /(index|form)\.html$/.test(file) ? "no-cache" : "public, max-age=3600" });
     fs.createReadStream(file).pipe(res);
   } catch (e) {
     if (e instanceof HttpError) return send(e.status, { error: e.message });
@@ -84,6 +87,8 @@ const server = http.createServer(async (req, res) => {
 });
 
 migrate();
+initAval();
+initGestao();
 seedIfEmpty();
 startMailer();
 resumeMedia();

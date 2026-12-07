@@ -69,9 +69,9 @@ export function layout(title, bodyHtml, cta) {
   const site = mailConfig().site;
   return `<!doctype html><html><body style="margin:0;background:#f3f5f4;font-family:Arial,Helvetica,sans-serif;color:#1d2a25">
   <div style="max-width:560px;margin:24px auto;background:#fff;border-radius:12px;overflow:hidden;border:1px solid #e3e8e5">
-    <div style="background:#0e5c47;color:#fff;padding:16px 22px;font-weight:bold;font-size:16px">Detecta Rede</div>
+    <div style="background:#1B1F66;color:#fff;padding:16px 22px;font-weight:bold;font-size:16px">Detecta Rede</div>
     <div style="padding:22px;font-size:14px;line-height:1.55"><h2 style="margin:0 0 12px;font-size:18px">${esc(title)}</h2>${bodyHtml}
-    ${cta && site ? `<p style="margin:20px 0 6px"><a href="${site}${cta.path || ""}" style="background:#0e5c47;color:#fff;text-decoration:none;padding:10px 16px;border-radius:8px;display:inline-block">${esc(cta.label || "Abrir no sistema")}</a></p>` : ""}</div>
+    ${cta && site ? `<p style="margin:20px 0 6px"><a href="${site}${cta.path || ""}" style="background:#00A651;color:#fff;text-decoration:none;padding:10px 16px;border-radius:8px;display:inline-block">${esc(cta.label || "Abrir no sistema")}</a></p>` : ""}</div>
     <div style="padding:12px 22px;color:#6b7a74;font-size:11px;border-top:1px solid #e3e8e5">Mensagem automática do sistema de gestão da rede Detecta.${site ? ` Acesse: ${site}` : ""}</div></div></body></html>`;
 }
 export function enqueue(toList, subject, html, text, ref = null) {
