@@ -94,6 +94,9 @@ export function migrate() {
   if (!cols.includes("requested_by")) db.exec("alter table users add column requested_by INTEGER");
   const fc = all("pragma table_info(files)").map(c => c.name);
   for (const [c, t] of [["proc_status", "TEXT"], ["proc_error", "TEXT"], ["wm_stored", "TEXT"], ["pages", "INTEGER"]]) if (!fc.includes(c)) db.exec(`alter table files add column ${c} ${t}`);
+  const un = all("pragma table_info(units)").map(c => c.name); // cadastro completo da unidade
+  for (const c of ["razao_social", "cep", "endereco", "numero", "complemento", "bairro", "licenca_num", "licenca_validade", "obs"]) if (!un.includes(c)) db.exec(`alter table units add column ${c} TEXT`);
+  if (!un.includes("contacts")) db.exec("alter table units add column contacts TEXT NOT NULL DEFAULT '[]'");
   const cu = all("pragma table_info(courses)").map(c => c.name);
   if (!cu.includes("unit_ids")) db.exec("alter table courses add column unit_ids TEXT NOT NULL DEFAULT '[]'");
   const ccols = all("pragma table_info(ticket_categories)").map(c => c.name);

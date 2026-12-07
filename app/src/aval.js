@@ -302,6 +302,8 @@ export function validades(unitId = null, days = 30) {
   const seen = new Set(), out = [];
   const lim = new Date(Date.now() + days * 864e5).toISOString().slice(0, 10);
   for (const x of rows) { const k = `${x.unit_id}|${x.item_id}|${(x.subject || "").toLowerCase()}`; if (seen.has(k)) continue; seen.add(k); if (x.valid_until <= lim) out.push(x); }
+  for (const u of all(`select id, name, licenca_num, licenca_validade from units where licenca_validade is not null and licenca_validade<>'' and status<>'inativa' ${unitId ? "and id=" + Number(unitId) : ""}`))
+    if (u.licenca_validade <= lim) out.push({ valid_until: u.licenca_validade, text: `Licença sanitária${u.licenca_num ? " nº " + u.licenca_num : ""}`, form_name: "Cadastro da unidade", subject: null, unit_id: u.id, unit_name: u.name });
   return out.sort((a, b) => a.valid_until.localeCompare(b.valid_until));
 }
 route("GET", "/aval/validades", (ctx) => validades(isNetwork(ctx.user) ? (ctx.query.unit_id ? int(ctx.query.unit_id) : null) : ctx.user.unit_id, int(ctx.query.days, 30)));

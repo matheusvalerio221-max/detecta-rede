@@ -217,15 +217,58 @@ views.units = async () => {
       <td><span class="tkc"><span class="cnt-t bad" data-tk="${u.id}|aberto" title="Abertos">${u.t_open}</span><span class="cnt-t warn" data-tk="${u.id}|andamento" title="Em andamento">${u.t_progress}</span><span class="cnt-t ok" data-tk="${u.id}|resolvido" title="Finalizados">${u.t_done}</span></span></td><td>${pill(u.status)}</td></tr>`).join("")}</table></div>
     <div class="small muted" style="margin-top:8px">Chamados: <span class="cnt-t bad">abertos</span> aguardam primeira resposta · <span class="cnt-t warn">em andamento</span> inclui “aguardando” · <span class="cnt-t ok">finalizados</span>. Clique em um número para ver os chamados.</div></div>`;
   $("#view").querySelectorAll("[data-tk]").forEach(el => el.onclick = e => { e.stopPropagation(); const [uid, st] = el.dataset.tk.split("|"); state.tkFilter = { unit_id: +uid, status: st, unit_name: units.find(x => x.id === +uid)?.name }; go("tk", true); });
-  const form = (u = {}) => `<div class="fg"><div><label class="f">Nome</label><input class="in" name="name" value="${esc(u.name || "")}" required></div>
-    <div class="grid g2"><div><label class="f">Cidade</label><input class="in" name="city" value="${esc(u.city || "")}"></div><div><label class="f">UF</label><input class="in" name="state" value="${esc(u.state || "SP")}" maxlength="2"></div></div>
-    <div><label class="f">Franqueado responsável</label><input class="in" name="franchisee" value="${esc(u.franchisee || "")}"></div>
-    <div class="grid g2"><div><label class="f">Telefone</label><input class="in" name="phone" value="${esc(u.phone || "")}"></div><div><label class="f">E-mail</label><input class="in" name="email" type="email" value="${esc(u.email || "")}"></div></div>
-    <div class="grid g2"><div><label class="f">CNPJ</label><input class="in" name="cnpj" value="${esc(u.cnpj || "")}"></div><div><label class="f">Inauguração</label><input class="in" name="opened_at" type="date" value="${u.opened_at ? u.opened_at.slice(0, 10) : ""}"></div></div>
-    <div><label class="f">Status</label><select class="in" name="status">${["ativa", "implantacao", "inativa"].map(s => `<option value="${s}" ${u.status === s ? "selected" : ""}>${s === "implantacao" ? "implantação" : s}</option>`).join("")}</select></div></div>`;
-  $("#newUnit") && ($("#newUnit").onclick = () => modal("Nova unidade", form(), async o => { await api("/units", { method: "POST", body: o }); toast("Unidade cadastrada"); loadView(); }));
-  $("#view").querySelectorAll("tr.rowc").forEach(tr => tr.onclick = () => { const u = units.find(x => x.id == tr.dataset.id); modal("Editar unidade", form(u), async o => { await api(`/units/${u.id}`, { method: "PUT", body: o }); toast("Unidade atualizada"); loadView(); }); });
+  $("#newUnit") && ($("#newUnit").onclick = () => unitModal({}));
+  $("#view").querySelectorAll("tr.rowc").forEach(tr => tr.onclick = () => unitModal(units.find(x => x.id == tr.dataset.id)));
 };
+
+/* Cadastro completo da unidade: empresa, endereço, licença sanitária e contatos */
+function unitModal(u) {
+  const F = (n, label, opts = "") => `<div><label class="f">${label}</label><input class="in" name="${n}" value="${esc(u[n] || "")}" ${opts}></div>`;
+  let contacts = []; try { contacts = JSON.parse(u.contacts || "[]"); } catch {}
+  if (!contacts.length && (u.phone || u.email)) contacts = [{ name: u.franchisee || "", role: "Franqueado", email: u.email || "", whatsapp: u.phone || "", comms: true, aval: true, ia: true }];
+  if (!contacts.length) contacts = [{ comms: true, aval: true, ia: true }];
+  const crow = c => `<div class="crow"><div class="cgrid"><div><label class="f">Nome</label><input class="in" data-c="name" value="${esc(c.name || "")}" placeholder="Ex.: Viviane"></div>
+      <div><label class="f">Cargo / setor</label><input class="in" data-c="role" value="${esc(c.role || "")}" placeholder="Ex.: Franqueada, Qualidade"></div>
+      <div><label class="f">E-mail</label><input class="in" type="email" data-c="email" value="${esc(c.email || "")}"></div>
+      <div><label class="f">WhatsApp</label><input class="in" data-c="whatsapp" value="${esc(c.whatsapp || "")}" placeholder="(19) 99999-9999"></div></div>
+    <div class="row small" style="margin-top:8px;gap:16px"><label class="ck"><input type="checkbox" data-c="comms" ${c.comms ? "checked" : ""}> Recebe comunicados</label><label class="ck"><input type="checkbox" data-c="aval" ${c.aval ? "checked" : ""}> Recebe avaliações</label><label class="ck"><input type="checkbox" data-c="ia" ${c.ia ? "checked" : ""}> Usa a Assistente IA</label></div>
+    <button type="button" class="btn s cdel" title="Remover contato" aria-label="Remover contato">${IC.x}</button></div>`;
+  const bg = modal(u.id ? "Editar unidade" : "Nova unidade", `
+    <div class="msec"><h4>${I.units} Dados da empresa</h4>
+      <div class="ugrid g-cnpj"><div><label class="f">CNPJ</label><div class="row" style="gap:6px;flex-wrap:nowrap"><input class="in" name="cnpj" value="${esc(u.cnpj || "")}" placeholder="00.000.000/0000-00"><button type="button" class="btn" id="cnpjBtn">Buscar</button></div></div>${F("razao_social", "Razão social")}</div>
+      <div class="ugrid g-lic">${F("name", "Nome da unidade", "required")}${F("licenca_num", "Licença sanitária nº")}${F("licenca_validade", "Validade da licença", 'type="date"')}</div>
+      <div class="ugrid g-end">${F("cep", "CEP", 'placeholder="00000-000"')}${F("endereco", "Endereço")}${F("numero", "Número")}</div>
+      <div class="ugrid g-bai">${F("complemento", "Complemento")}${F("bairro", "Bairro")}${F("city", "Cidade")}<div><label class="f">UF</label><input class="in" name="state" value="${esc(u.state || "SP")}" maxlength="2"></div></div>
+      <div class="ugrid g-fr">${F("franchisee", "Franqueado responsável")}<div><label class="f">Inauguração</label><input class="in" name="opened_at" type="date" value="${u.opened_at ? u.opened_at.slice(0, 10) : ""}"></div>
+        <div><label class="f">Status</label><select class="in" name="status">${["ativa", "implantacao", "inativa"].map(s => `<option value="${s}" ${u.status === s ? "selected" : ""}>${s === "implantacao" ? "implantação" : s}</option>`).join("")}</select></div></div>
+      <div><label class="f">Observações <span class="muted" style="font-weight:400">(uso interno)</span></label><textarea class="in" name="obs" rows="2">${esc(u.obs || "")}</textarea></div></div>
+    <div class="msec"><h4>${I.com} Contatos <span class="muted small" style="font-weight:400">· quem recebe comunicados, avaliações e fala com a assistente</span></h4>
+      <div id="clist">${contacts.map(crow).join("")}</div><button type="button" class="btn" id="cAdd">${IC.plus} Adicionar contato</button></div>`,
+    async (o, form) => {
+      const cs = [...form.querySelectorAll(".crow")].map(r => { const g = k => r.querySelector(`[data-c=${k}]`); return { name: g("name").value, role: g("role").value, email: g("email").value, whatsapp: g("whatsapp").value, comms: g("comms").checked, aval: g("aval").checked, ia: g("ia").checked }; });
+      const body = { ...o, contacts: cs, phone: null, email: null };
+      if (u.id) await api(`/units/${u.id}`, { method: "PUT", body }); else await api("/units", { method: "POST", body });
+      toast(u.id ? "Unidade atualizada" : "Unidade cadastrada"); loadView();
+    }, u.id ? "Salvar unidade" : "Cadastrar unidade");
+  bg.querySelector(".modal").classList.add("wide");
+  const list = bg.querySelector("#clist");
+  bg.querySelector("#cAdd").onclick = () => { list.insertAdjacentHTML("beforeend", crow({ comms: true, aval: false, ia: true })); list.lastElementChild.querySelector("input").focus(); };
+  list.addEventListener("click", e => { const d = e.target.closest(".cdel"); if (d) { if (list.children.length > 1) d.closest(".crow").remove(); else d.closest(".crow").querySelectorAll("input[data-c]:not([type=checkbox])").forEach(i => i.value = ""); } });
+  const set = (n, v) => { const i = bg.querySelector(`[name=${n}]`); if (i && v != null && v !== "") i.value = v; };
+  bg.querySelector("#cnpjBtn").onclick = async () => {
+    const d = bg.querySelector("[name=cnpj]").value.replace(/\D/g, ""); if (d.length !== 14) return toast("Digite os 14 números do CNPJ");
+    const b = bg.querySelector("#cnpjBtn"); b.disabled = true; b.textContent = "Buscando…";
+    try { const r = await fetch(`https://brasilapi.com.br/api/cnpj/v1/${d}`); if (!r.ok) throw new Error(); const x = await r.json();
+      set("cnpj", d.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, "$1.$2.$3/$4-$5")); set("razao_social", x.razao_social);
+      if (!bg.querySelector("[name=name]").value) set("name", x.nome_fantasia || x.razao_social);
+      set("cep", String(x.cep || "").replace(/^(\d{5})(\d{3})$/, "$1-$2")); set("endereco", [x.descricao_tipo_de_logradouro, x.logradouro].filter(Boolean).join(" ")); set("numero", x.numero); set("complemento", x.complemento); set("bairro", x.bairro); set("city", x.municipio ? x.municipio.charAt(0) + x.municipio.slice(1).toLowerCase().replace(/(^|\s)\S/g, s => s.toUpperCase()) : ""); set("state", x.uf);
+      if (x.data_inicio_atividade && !bg.querySelector("[name=opened_at]").value) set("opened_at", x.data_inicio_atividade);
+      toast("Dados da Receita preenchidos. Confira antes de salvar."); }
+    catch { toast("Não encontrei esse CNPJ. Preencha à mão."); } finally { b.disabled = false; b.textContent = "Buscar"; }
+  };
+  bg.querySelector("[name=cep]").addEventListener("blur", async e => { const c = e.target.value.replace(/\D/g, ""); if (c.length !== 8 || bg.querySelector("[name=endereco]").value) return;
+    try { const x = await fetch(`https://viacep.com.br/ws/${c}/json/`).then(r => r.json()); if (x.erro) return; set("endereco", x.logradouro); set("bairro", x.bairro); set("city", x.localidade); set("state", x.uf); bg.querySelector("[name=numero]").focus(); } catch {} });
+}
 
 views.tk = async () => {
   let [list, cats, units] = await Promise.all([api("/tickets"), api("/tickets/categories"), isNet() ? api("/units") : Promise.resolve([])]);

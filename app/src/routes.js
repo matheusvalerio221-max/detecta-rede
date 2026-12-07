@@ -102,17 +102,27 @@ route("GET", "/units", (ctx) => all(`select u.*, (select count(*) from users x w
   (select count(*) from tickets t where t.unit_id=u.id and t.status in ('andamento','aguardando')) t_progress,
   (select count(*) from tickets t where t.unit_id=u.id and t.status='resolvido') t_done from units u
   ${isNetwork(ctx.user) ? "" : "where u.id=?"} order by is_hq desc, name`, ...(isNetwork(ctx.user) ? [] : [ctx.user.unit_id])));
+const UNIT_EXTRA = ["razao_social", "cep", "endereco", "numero", "complemento", "bairro", "licenca_num", "licenca_validade", "obs"];
+const unitVals = (b) => {
+  const contacts = (Array.isArray(b.contacts) ? b.contacts : []).map(c => ({ name: String(c.name || "").trim().slice(0, 80), role: String(c.role || "").trim().slice(0, 60), email: String(c.email || "").trim().slice(0, 120),
+    whatsapp: String(c.whatsapp || "").trim().slice(0, 30), comms: !!c.comms, aval: !!c.aval, ia: !!c.ia })).filter(c => c.name || c.email || c.whatsapp).slice(0, 20);
+  const main = contacts[0] || {};
+  return { contacts, phone: b.phone || main.whatsapp || null, email: b.email || main.email || null };
+};
 route("POST", "/units", (ctx) => {
-  need(ctx, "units", 1); const b = ctx.body; if (!b.name) bad("Informe o nome da unidade.");
-  const r = run("insert into units(name,city,state,franchisee,phone,email,cnpj,status,opened_at) values(?,?,?,?,?,?,?,?,?)",
-    b.name, b.city || null, b.state || "SP", b.franchisee || null, b.phone || null, b.email || null, b.cnpj || null, b.status || "ativa", b.opened_at || null);
+  need(ctx, "units", 1); const b = ctx.body; if (!b.name?.trim()) bad("Informe o nome da unidade.");
+  const v = unitVals(b);
+  const r = run(`insert into units(name,city,state,franchisee,phone,email,cnpj,status,opened_at,contacts,${UNIT_EXTRA.join(",")}) values(?,?,?,?,?,?,?,?,?,?,${UNIT_EXTRA.map(() => "?").join(",")})`,
+    b.name.trim(), b.city || null, b.state || "SP", b.franchisee || null, v.phone, v.email, b.cnpj || null, b.status || "ativa", b.opened_at || null, JSON.stringify(v.contacts), ...UNIT_EXTRA.map(k => (b[k] ?? "").toString().trim() || null));
   log(ctx.user.id, r.lastInsertRowid, "unidade", `Unidade "${b.name}" cadastrada`);
   return get("select * from units where id=?", r.lastInsertRowid);
 });
 route("PUT", "/units/:id", (ctx) => {
-  need(ctx, "units", 2); const b = ctx.body; scoped(ctx, ctx.params.id);
-  run("update units set name=?,city=?,state=?,franchisee=?,phone=?,email=?,cnpj=?,status=?,opened_at=? where id=?",
-    b.name, b.city || null, b.state || "SP", b.franchisee || null, b.phone || null, b.email || null, b.cnpj || null, b.status || "ativa", b.opened_at || null, ctx.params.id);
+  need(ctx, "units", 2); const b = ctx.body; scoped(ctx, ctx.params.id); if (!b.name?.trim()) bad("Informe o nome da unidade.");
+  const v = unitVals(b);
+  run(`update units set name=?,city=?,state=?,franchisee=?,phone=?,email=?,cnpj=?,status=?,opened_at=?,contacts=?,${UNIT_EXTRA.map(k => k + "=?").join(",")} where id=?`,
+    b.name.trim(), b.city || null, b.state || "SP", b.franchisee || null, v.phone, v.email, b.cnpj || null, b.status || "ativa", b.opened_at || null, JSON.stringify(v.contacts), ...UNIT_EXTRA.map(k => (b[k] ?? "").toString().trim() || null), ctx.params.id);
+  log(ctx.user.id, Number(ctx.params.id), "unidade", `Cadastro da unidade "${b.name.trim()}" atualizado`);
   return get("select * from units where id=?", ctx.params.id);
 });
 
