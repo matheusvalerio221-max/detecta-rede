@@ -168,7 +168,7 @@ route("PATCH", "/kb/:id", (ctx) => {
 });
 route("DELETE", "/kb/:id", (ctx) => {
   onlyHQ(ctx); const d = get("select * from kb_docs where id=?", int(ctx.params.id)); if (!d) throw new HttpError(404, "Material não encontrado.");
-  if (d.source !== "upload") bad("Material da Universidade: para tirar da IA, desligue a chave \"A assistente usa\". Para apagar, remova a aula na Universidade.");
+  if (d.source === "universidade") bad("Material da Universidade: para tirar da IA, desligue a chave \"A assistente usa\". Para apagar, remova a aula na Universidade.");
   const f = get("select * from files where id=? and kind='kb'", d.file_id);
   run("delete from kb_fts where rowid in (select id from kb_chunks where doc_id=?)", d.id); run("delete from kb_chunks where doc_id=?", d.id); run("delete from kb_docs where id=?", d.id);
   if (f) { run("delete from files where id=?", f.id); try { fs.unlinkSync(path.join(UPLOAD_DIR, f.stored)); } catch {} }

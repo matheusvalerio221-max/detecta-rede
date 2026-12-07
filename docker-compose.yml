@@ -10,8 +10,31 @@ services:
       DATA_DIR: /data
       SITE_URL: ${SITE_URL:-}
       PORT: 3000
+      EVOLUTION_URL: http://evolution:8080
+      EVOLUTION_KEY: ${EVOLUTION_KEY:-}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
     volumes:
       - ./data:/data
+
+  # WhatsApp da Assistente (QR Code). Só na rede interna do Docker: não abre porta no servidor.
+  evolution:
+    image: atendai/evolution-api:v1.8.2
+    restart: unless-stopped
+    environment:
+      SERVER_URL: http://evolution:8080
+      AUTHENTICATION_TYPE: apikey
+      AUTHENTICATION_API_KEY: ${EVOLUTION_KEY:-defina-no-env}
+      AUTHENTICATION_EXPOSE_IN_FETCH_INSTANCES: "false"
+      DEL_INSTANCE: "false"
+      CONFIG_SESSION_PHONE_CLIENT: Detecta Rede
+      CONFIG_SESSION_PHONE_NAME: Chrome
+      QRCODE_LIMIT: 30
+      STORE_MESSAGES: "false"
+      STORE_CONTACTS: "false"
+      STORE_CHATS: "false"
+      LOG_LEVEL: ERROR
+    volumes:
+      - evolution_instances:/evolution/instances
 
   caddy:
     image: caddy:2-alpine
@@ -28,5 +51,6 @@ services:
       - caddyconfig:/config
 
 volumes:
+  evolution_instances:
   caddydata:
   caddyconfig:

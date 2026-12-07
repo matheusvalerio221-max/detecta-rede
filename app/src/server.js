@@ -11,6 +11,8 @@ import "./modules.js"; // Checklist, Universidade, arquivos
 import { initAval } from "./aval.js"; // Avaliações por link com evidência
 import { initGestao } from "./gestao.js"; // Manual de Gestão: nota mensal, níveis, painel
 import { initKb } from "./kb.js"; // Central de Conhecimento (base de texto da Assistente IA)
+import { initIa } from "./ia.js"; // Assistente IA: quem recebe as dúvidas e quem pode falar com ela
+import { initWhatsapp } from "./whatsapp.js"; // WhatsApp (Evolution API) + Groq
 import { startMailer } from "./mail.js";
 import { resumeMedia } from "./media.js";
 import { seedIfEmpty } from "./seed.js";
@@ -91,6 +93,8 @@ migrate();
 initAval();
 initGestao();
 initKb();
+initIa();
+initWhatsapp();
 seedIfEmpty();
 startMailer();
 resumeMedia();

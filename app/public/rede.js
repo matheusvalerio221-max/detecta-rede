@@ -334,6 +334,41 @@ function cfgModal(cfg) {
 /* =====================================================================
    EM BREVE (Etapa 2): Central de Conhecimento e Assistente IA
    ===================================================================== */
+
+const IA_VIEWS = {
+  queue: async (el) => {
+    const q = await api("/wa/queue"); const open = q.filter(x => x.status === "aberta");
+    el.innerHTML = q.length ? `<div class="qlist">${q.map(x => { const late = x.status === "aberta" && x.due_at && P(x.due_at) < new Date();
+      return `<div class="card qi ${x.status === "aberta" ? "" : "done"}" data-q="${x.id}"><div class="row" style="justify-content:space-between"><div><b>${esc(x.unit_name || "—")}</b> <span class="small muted">· ${esc(x.contact_name || x.phone || "")} · ${dt(x.created_at)} · ${esc(x.reason || "")}</span></div>
+        <div class="row" style="gap:6px">${x.status === "aberta" ? (late ? '<span class="pill bad">fora do prazo</span>' : `<span class="pill warn">até ${dt(x.due_at)}</span>`) : `<span class="pill ok">respondida por ${esc(x.answered_by_name || "")}</span>`}${x.faq_doc_id ? '<span class="pill mid">no FAQ</span>' : ""}</div></div>
+        <div class="qq">"${esc(x.question)}"</div>
+        ${x.status === "aberta" ? `<textarea class="in" rows="3" placeholder="Escreva a resposta. Ela vai direto para o WhatsApp do franqueado."></textarea><div class="row" style="justify-content:space-between;margin-top:8px"><label class="ck small"><input type="checkbox" data-faq ${x.topic === "emergencia" || x.topic === "juridico" ? "" : "checked"}> Salvar no FAQ da Rede (a IA passa a responder sozinha)</label><button class="btn p" data-ans>${IC.check} Enviar resposta</button></div>`
+          : `<div class="qa"><b>Resposta:</b> ${esc(x.answer || "")}</div>`}</div>`; }).join("")}</div>`
+      : `<div class="card"><div class="empty">${IC.check}<p>Nenhuma dúvida encaminhada ainda.</p></div></div>`;
+    el.querySelectorAll("[data-ans]").forEach(b => b.onclick = async () => { const c = b.closest("[data-q]"); const answer = c.querySelector("textarea").value.trim(); if (!answer) return toast("Escreva a resposta");
+      b.disabled = true; const r = await api(`/wa/queue/${c.dataset.q}/answer`, { method: "POST", body: { answer, faq: c.querySelector("[data-faq]").checked } }); toast(r.sent ? "Resposta enviada pelo WhatsApp" : "Resposta salva, mas o WhatsApp não enviou: confira a conexão"); loadView(); });
+  },
+  conv: async (el) => {
+    const list = await api("/wa/conversations");
+    el.innerHTML = list.length ? `<div class="card" style="padding:6px 8px"><div class="tw"><table class="fit"><colgroup><col style="width:22%"><col style="width:40%"><col style="width:12%"><col style="width:14%"><col style="width:12%"></colgroup><tr><th>Unidade</th><th>Primeira pergunta</th><th>Mensagens</th><th>Situação</th><th>Avaliação</th></tr>
+      ${list.map(c => `<tr class="rowc" data-cv="${c.id}"><td><b class="ell">${esc(c.unit_name || "—")}</b><span class="small muted ell">${esc(c.contact_name || c.phone)} · ${dt(c.last_at)}</span></td><td><span class="ell2">${esc(c.first_q || "—")}</span></td><td class="num">${c.msgs}</td>
+        <td>${c.escalated ? '<span class="pill warn">encaminhada</span>' : '<span class="pill ok">resolvida pela IA</span>'}</td><td>${c.rating ? `<span class="pill ${["", "ok", "warn", "bad"][c.rating]}">${["", "Sim", "Em parte", "Não"][c.rating]}</span>` : "—"}</td></tr>`).join("")}</table></div></div>`
+      : `<div class="card"><div class="empty">${IC.wa}<p>Nenhuma conversa ainda.</p></div></div>`;
+    el.querySelectorAll("[data-cv]").forEach(tr => tr.onclick = async () => { const c = list.find(x => x.id === +tr.dataset.cv); const ms = await api(`/wa/conversations/${c.id}`);
+      openModal(`${esc(c.unit_name || "")} · ${esc(c.contact_name || c.phone)}`, `<div class="chat" style="max-height:62vh">${ms.map(m => `<div class="msg ${m.dir === "out" ? "me" : ""}">${m.kind === "audio" ? `<span class="pill n">áudio transcrito</span> ` : ""}${esc(m.text || "").replace(/\n/g, "<br>")}${m.sources?.length ? `<small>Fontes: ${m.sources.map(s => esc(s.title + (s.ref ? " · " + s.ref : ""))).join("; ")}</small>` : ""}<small>${dt(m.created_at)}</small></div>`).join("")}</div>${c.rating_note ? `<p class="small"><b>O que faltou:</b> ${esc(c.rating_note)}</p>` : ""}`); });
+  },
+  stats: async (el, head) => {
+    const s = head.s || {};
+    el.innerHTML = `<div class="grid g2"><div class="card"><h3>Uso por unidade <span class="sub">30 dias</span></h3>${s.by_unit?.length ? s.by_unit.map(u => `<div class="pl"><div class="pl-h"><b>${esc(u.unit_name || "—")}</b><span class="pl-v n">${u.n}</span></div><div class="bar"><i class="mid" style="width:${Math.round(u.n / s.by_unit[0].n * 100)}%"></i></div></div>`).join("") : '<div class="empty small">Sem conversas ainda.</div>'}</div>
+      <div class="card"><h3>Materiais mais usados nas respostas</h3>${s.top_sources?.length ? s.top_sources.map(t => `<div class="pl"><div class="pl-h"><b class="ell">${esc(t.title)}</b><span class="pl-v n">${t.n}</span></div></div>`).join("") : '<div class="empty small">Sem dados ainda.</div>'}
+        <p class="small muted">Respostas "não encontrado": <b>${s.not_found ?? 0}</b> em 30 dias. Cada uma mostra um assunto que falta nos manuais.</p></div></div>`;
+  },
+  test: async (el, head) => {
+    el.innerHTML = `<div class="card"><h3>Testar a assistente <span class="sub">sem WhatsApp: veja a resposta que ela daria</span></h3><form id="iaT" class="row"><input class="in" name="q" placeholder="Ex.: qual a garantia para cupim de solo?" style="flex:1;min-width:220px"><button class="btn p">Perguntar</button></form><div id="iaTr"></div>${head.st.groq ? "" : '<div class="warnbox" style="margin-top:10px">Falta a chave do Groq no servidor. Rode o comando de instalação da assistente na VPS.</div>'}</div>`;
+    el.querySelector("#iaT").onsubmit = async e => { e.preventDefault(); const q = e.target.q.value.trim(); if (!q) return; const out = el.querySelector("#iaTr"); out.innerHTML = '<p class="small muted">Consultando…</p>';
+      try { const r = await api("/wa/test", { method: "POST", body: { q } }); out.innerHTML = `<div class="msg me" style="max-width:100%;margin-top:12px;white-space:pre-wrap">${esc(r.answer)}</div>${r.sources.length ? `<p class="small muted">Trechos usados: ${r.sources.map(s => esc(s.title + (s.ref ? " · " + s.ref : ""))).join("; ")}</p>` : ""}`; } catch (x) { out.innerHTML = `<div class="warnbox">${esc(x.message)}</div>`; } };
+  },
+};
 const soonView = (title, eyebrow, text, feats) => async () => {
   $("#view").innerHTML = `<div class="hd"><div><div class="eyebrow">${eyebrow} · em construção</div><h2>${title}</h2><p>${text}</p></div></div>
     <div class="grid g3">${feats.map(([t, d]) => `<div class="card soon-c"><b>${t}</b><p class="small muted">${d}</p></div>`).join("")}</div>
@@ -341,7 +376,7 @@ const soonView = (title, eyebrow, text, feats) => async () => {
 };
 views.kb = async () => {
   const k = await api("/kb"); const st = k.stats;
-  const SRC = { universidade: ["Universidade", "mid"], upload: ["Só para a IA", "info"] };
+  const SRC = { universidade: ["Universidade", "mid"], upload: ["Só para a IA", "info"], faq: ["FAQ da Rede", "ok"] };
   const STT = { pronto: ["Lido", "ok"], pendente: ["Na fila", "n"], lendo: ["Lendo…", "info"], transcrever: ["Vídeo: transcrever na Etapa 2", "warn"], erro: ["Erro", "bad"] };
   const kb = n => n > 1e6 ? (n / 1e6).toFixed(1) + " M" : n > 1e3 ? Math.round(n / 1e3) + " mil" : String(n);
   $("#view").innerHTML = `<div class="hd"><div><div class="eyebrow">Base da Assistente IA</div><h2>Central de Conhecimento</h2><p>Tudo que a assistente do WhatsApp sabe. Os materiais da Universidade entram sozinhos, sem duplicar arquivo: aqui fica só o texto. Documentos que o franqueado não deve ver (leis, POPs, modelos) sobem como "Só para a IA".</p></div>
@@ -355,7 +390,7 @@ views.kb = async () => {
       ${k.docs.length ? k.docs.map(d => `<tr data-d="${d.id}"><td><b class="ell" title="${esc(d.title)}">${esc(d.title)}</b><span class="small muted ell">${esc(d.category || "")}${d.filename ? " · " + esc(d.filename) : d.source === "universidade" ? " · aula em texto" : ""}</span></td>
         <td><span class="pill ${SRC[d.source][1]}">${SRC[d.source][0]}</span></td><td><span class="pill ${STT[d.status]?.[1] || "n"}" title="${esc(d.error || "")}">${STT[d.status]?.[0] || d.status}</span>${d.error ? `<span class="small tbad ell" title="${esc(d.error)}">${esc(d.error)}</span>` : ""}</td>
         <td class="num">${d.chunks || "—"}</td><td><label class="sw2"><input type="checkbox" data-ai ${d.use_ai ? "checked" : ""}><span></span></label></td>
-        <td class="nw" style="text-align:right">${d.chunks ? `<button class="btn s" data-see title="Ver o texto lido">${IC.eye}</button>` : ""}${d.status === "erro" ? `<button class="btn s" data-re title="Ler de novo">${IC.down}</button>` : ""}${d.source === "upload" ? `<button class="btn s" data-del title="Remover">${IC.x}</button>` : ""}</td></tr>`).join("")
+        <td class="nw" style="text-align:right">${d.chunks ? `<button class="btn s" data-see title="Ver o texto lido">${IC.eye}</button>` : ""}${d.status === "erro" ? `<button class="btn s" data-re title="Ler de novo">${IC.down}</button>` : ""}${d.source !== "universidade" ? `<button class="btn s" data-del title="Remover">${IC.x}</button>` : ""}</td></tr>`).join("")
         : `<tr><td colspan="6"><div class="empty">Nenhum material ainda. Clique em "Atualizar da Universidade" ou envie um documento.</div></td></tr>`}</table></div></div>
     <p class="small muted" style="margin-top:10px">PDF escaneado como foto não tem texto para ler: salve de novo como PDF com texto. Vídeos ficam guardados uma vez só, na Universidade; a transcrição (só texto) entra junto com a Assistente.</p>`;
   $("#kbSync").onclick = async () => { const r = await api("/kb/sync", { method: "POST" }); toast(`${r.total} aulas conferidas · ${r.added} novas`); setTimeout(loadView, 1500); };
@@ -371,10 +406,62 @@ views.kb = async () => {
       openModal(esc(d.title), `<p class="small muted">${ch.length} trechos lidos. É isso que a assistente consegue consultar.</p><div class="kbr" style="max-height:60vh;overflow:auto">${ch.map(c => `<div class="kbi"><div class="small muted">${c.ord + 1}${c.ref ? " · " + esc(c.ref) : ""}</div><div class="kbs" style="white-space:pre-wrap">${esc(c.text)}</div></div>`).join("")}</div>`); }); });
   if (st.lendo) setTimeout(() => { if (state.view === "kb") loadView(); }, 4000);
 };
-views.ia = soonView("Assistente IA", "WhatsApp dos franqueados", "Assistente no WhatsApp que tira dúvidas dos franqueados com base nos manuais da rede. Entende áudio e responde em texto, e em áudio com a voz Francisca quando o franqueado manda áudio.", [
-  ["Só números cadastrados", "Quem não está na lista recebe só a mensagem padrão."],
-  ["Conversas no painel", "Histórico por unidade, com as fontes usadas em cada resposta."],
-  ["Encaminhamento", "Contrato, preço fora do padrão, acidente e fiscalização vão direto para uma pessoa."],
-  ["Indicadores", "Dúvidas resolvidas pela IA, avaliação, assuntos mais perguntados e uso por unidade."],
-  ["Lembretes do Manual de Gestão", "Reporte até o dia 5, prazo do plano de ação e avaliações vencendo."],
-  ["Custo zero no início", "Evolution API (QR Code) e Groq grátis. Troca para Claude Haiku se precisar."]]);
+const IA_TABS = [["cfg", "Configuração"], ["queue", "Fila de dúvidas"], ["conv", "Conversas"], ["stats", "Indicadores"], ["test", "Testar"]];
+async function iaHead() {
+  const [st, s] = await Promise.all([api("/wa/status").catch(() => ({ state: "erro" })), api("/wa/stats").catch(() => ({}))]);
+  const on = st.state === "open"; const tab = state.iaTab || "cfg";
+  const label = on ? "Conectado" : !st.configured ? "Falta configurar" : st.state === "none" ? "Não conectado" : st.state === "connecting" ? "Aguardando QR Code" : st.state.startsWith("error") ? "Sem resposta" : "Desconectado";
+  return { st, s, html: `<div class="hd"><div><div class="eyebrow">WhatsApp dos franqueados</div><h2>Assistente IA</h2><p>Responde as dúvidas dos franqueados com base na Central de Conhecimento. Quando não souber, ou o assunto exigir uma pessoa, avisa os responsáveis.</p></div>
+    <div class="act">${st.configured ? (on ? `<button class="btn" id="waOff">Desconectar</button>` : `<button class="btn p" id="waOn">${IC.wa} Conectar WhatsApp</button>`) : ""}</div></div>
+    <div class="grid g4">${tile(IC.wa, "WhatsApp da assistente", label, !st.configured ? "rode o comando de instalação na VPS" : !st.groq ? "falta a chave do Groq" : on ? "respondendo os franqueados" : "clique em Conectar e leia o QR Code", on ? "t-green" : "t-amber")}
+      ${tile(IC.alert, "Fila de dúvidas", s.open_queue ?? "—", s.late_queue ? `<b class="tbad">${s.late_queue} fora do prazo</b>` : "prazo: 4 horas úteis", "t-blue")}
+      ${tile(IC.check, "Resolvidas pela IA", s.resolved_pct != null ? s.resolved_pct + "%" : "—", `${s.total || 0} conversas em 30 dias`, "t-green")}
+      ${tile(IC.star, "Avaliação \"Sim\"", s.rating_yes_pct != null ? s.rating_yes_pct + "%" : "—", `${s.rated || 0} avaliações`, "t-navy")}</div>
+    <div class="tabs" style="margin-top:18px">${IA_TABS.map(([k, n]) => `<button class="tab ${k === tab ? "on" : ""}" data-iat="${k}">${n}</button>`).join("")}</div><div id="iaBody"></div>` };
+}
+function bindIaHead(st) {
+  $("#view").querySelectorAll("[data-iat]").forEach(b => b.onclick = () => { state.iaTab = b.dataset.iat; loadView(); });
+  $("#waOff") && ($("#waOff").onclick = async () => { if (!confirm("Desconectar o WhatsApp da assistente? Ela para de responder até ler o QR Code de novo.")) return; await api("/wa/logout", { method: "POST" }); loadView(); });
+  $("#waOn") && ($("#waOn").onclick = async () => {
+    const bg = openModal("Conectar o WhatsApp da assistente", `<ol class="small" style="margin:0 0 12px 18px;line-height:1.7"><li>No celular do chip, abra o <b>WhatsApp Business</b>.</li><li>Toque nos três pontinhos > <b>Aparelhos conectados</b> > <b>Conectar aparelho</b>.</li><li>Aponte a câmera para o QR Code abaixo.</li></ol><div id="qrBox" class="qrbox">Gerando QR Code…</div>`);
+    let alive = true; bg.querySelector("[data-x]").addEventListener("click", () => { alive = false; loadView(); });
+    const tick = async () => { if (!alive || !document.body.contains(bg)) return;
+      try { const r = await api("/wa/connect", { method: "POST" }); const box = bg.querySelector("#qrBox");
+        if (r.state === "open") { box.innerHTML = `<div class="okmsg">${IC.check} WhatsApp conectado. A assistente já está respondendo.</div>`; alive = false; setTimeout(() => { bg.remove(); loadView(); }, 1800); return; }
+        box.innerHTML = r.qr ? `<img src="${r.qr}" alt="QR Code do WhatsApp"><div class="small muted">O código muda a cada 30 segundos. Mantenha esta janela aberta.</div>` : "Aguardando o QR Code…"; } catch (e) { bg.querySelector("#qrBox").textContent = e.message; }
+      setTimeout(tick, 15000); };
+    tick();
+  });
+}
+views.ia = async () => {
+  const head = await iaHead(); const tab = state.iaTab || "cfg";
+  if (tab !== "cfg") { $("#view").innerHTML = head.html; bindIaHead(head.st); return IA_VIEWS[tab]($("#iaBody"), head); }
+  const g = await api("/ia"); const T = g.topics;
+  $("#view").innerHTML = head.html; bindIaHead(head.st);
+  $("#iaBody").innerHTML = `<div class="grid g3" style="display:none">
+      ${tile(IC.wa, "WhatsApp da assistente", g.whatsapp.connected ? "Conectado" : "Não conectado", g.whatsapp.connected ? esc(g.whatsapp.number) : "Aguardando o chip para ler o QR Code", g.whatsapp.connected ? "t-green" : "t-amber")}
+      ${tile(I.units, "Números liberados", g.allowed.length, "contatos das unidades com \"Usa a Assistente IA\"", "t-navy")}
+      ${tile(IC.alert, "Recebem as dúvidas", g.contacts.filter(c => c.active).length, "prazo de resposta: 4 horas úteis", "t-blue")}</div>
+    <div class="card" style="margin-top:16px"><h3>Quem recebe as dúvidas sem resposta <span class="sub">${g.can_edit ? `<button class="btn p s" id="iaAdd">${IC.plus} Adicionar pessoa</button>` : ""}</span></h3>
+      <p class="small muted" style="margin:-4px 0 10px">Cada pessoa recebe só os assuntos marcados. A dúvida chega no WhatsApp dela e entra na fila do painel: quem responder primeiro assume.</p>
+      ${g.contacts.length ? `<div class="tw"><table class="fit"><colgroup><col style="width:24%"><col style="width:18%"><col style="width:38%"><col style="width:10%"><col style="width:10%"></colgroup><tr><th>Pessoa</th><th>WhatsApp</th><th>Assuntos</th><th>Ativo</th><th></th></tr>
+        ${g.contacts.map(c => `<tr data-c="${c.id}"><td><b class="ell">${esc(c.name)}</b><span class="small muted ell">${esc(c.email || "")}</span></td><td>${esc(c.whatsapp)}</td><td><div class="tags">${c.topics.map(t => `<span class="pill ${t === "todos" ? "ok" : t === "emergencia" ? "bad" : "mid"}">${esc(T[t] || t)}</span>`).join("")}</div></td>
+          <td>${g.can_edit ? `<label class="sw2"><input type="checkbox" data-act ${c.active ? "checked" : ""}><span></span></label>` : c.active ? "sim" : "não"}</td><td class="nw" style="text-align:right">${g.can_edit ? `<button class="btn s" data-ed title="Editar">${IC.text}</button><button class="btn s" data-del title="Remover">${IC.x}</button>` : ""}</td></tr>`).join("")}</table></div>`
+        : `<div class="empty">${IC.alert}<p>Ninguém cadastrado ainda. Sem responsáveis, as dúvidas sem resposta ficam só na fila do painel.</p></div>`}</div>
+    <div class="card" style="margin-top:16px"><h3>Quem pode falar com a assistente <span class="sub"><button class="btn s" data-go="units">Editar nos cadastros das unidades</button></span></h3>
+      <p class="small muted" style="margin:-4px 0 10px">Só estes números recebem resposta. Para liberar ou bloquear alguém, abra a unidade e marque ou desmarque "Usa a Assistente IA" no contato.</p>
+      ${g.allowed.length ? `<div class="tw"><table class="fit"><colgroup><col style="width:34%"><col style="width:26%"><col style="width:20%"><col style="width:20%"></colgroup><tr><th>Unidade</th><th>Pessoa</th><th>Cargo</th><th>WhatsApp</th></tr>
+        ${g.allowed.map(a => `<tr><td><span class="ell">${esc(a.unit_name)}</span></td><td><b class="ell">${esc(a.name || "—")}</b></td><td><span class="ell">${esc(a.role || "")}</span></td><td>${esc(a.whatsapp)}</td></tr>`).join("")}</table></div>`
+        : `<div class="empty">${I.units}<p>Nenhum contato liberado ainda. Cadastre os contatos das unidades com WhatsApp e marque "Usa a Assistente IA".</p></div>`}</div>`;
+  const form = (c = { topics: ["todos"], active: 1 }) => `<div class="fg"><div class="grid g2"><div><label class="f">Nome</label><input class="in" name="name" value="${esc(c.name || "")}" required></div><div><label class="f">WhatsApp</label><input class="in" name="whatsapp" value="${esc(c.whatsapp || "")}" placeholder="(19) 99999-9999" required></div></div>
+    <div><label class="f">E-mail (opcional)</label><input class="in" type="email" name="email" value="${esc(c.email || "")}"></div>
+    <div><label class="f">Assuntos que recebe</label><div class="tpick">${Object.entries(T).map(([k, n]) => `<label class="ck"><input type="checkbox" name="t" value="${k}" ${c.topics.includes(k) ? "checked" : ""}> ${n}</label>`).join("")}</div></div></div>`;
+  const save = (c) => async (o, f) => { const topics = [...f.querySelectorAll("[name=t]:checked")].map(x => x.value); const b = { name: o.name, whatsapp: o.whatsapp, email: o.email, topics };
+    if (c) await api(`/ia/contacts/${c.id}`, { method: "PUT", body: b }); else await api("/ia/contacts", { method: "POST", body: b }); toast(c ? "Atualizado" : "Pessoa cadastrada"); loadView(); };
+  $("#iaAdd") && ($("#iaAdd").onclick = () => modal("Quem recebe as dúvidas", form(), save(null), "Cadastrar"));
+  $("#view").querySelectorAll("tr[data-c]").forEach(tr => { const c = g.contacts.find(x => x.id === +tr.dataset.c);
+    tr.querySelector("[data-ed]")?.addEventListener("click", () => modal("Editar responsável", form(c), save(c)));
+    tr.querySelector("[data-act]")?.addEventListener("change", async e => { await api(`/ia/contacts/${c.id}`, { method: "PUT", body: { active: e.target.checked } }); toast(e.target.checked ? `${c.name} volta a receber` : `${c.name} pausado`); });
+    tr.querySelector("[data-del]")?.addEventListener("click", async () => { if (!confirm(`Remover ${c.name}?`)) return; await api(`/ia/contacts/${c.id}`, { method: "DELETE" }); loadView(); }); });
+  $("#view").querySelector("[data-go=units]").onclick = () => go("units");
+};

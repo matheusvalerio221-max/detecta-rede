@@ -57,7 +57,7 @@ const NAV = [
   { g: "Conhecimento", items: [["uni", "Universidade", I.uni, "university"], ["kb", "Central de Conhecimento", I.kb, "soon"], ["ia", "Assistente IA", I.ia, "soon"]] },
   { g: "Configuração", items: [["sec", "Usuários e segurança", I.sec, "users"]] },
 ];
-const NAV_SOON = ["ia"];
+const NAV_SOON = [];
 const titles = Object.fromEntries(NAV.flatMap(g => g.items.map(([k, n]) => [k, n])));
 
 /* ---------- Shell ---------- */

@@ -497,3 +497,11 @@ td{overflow-wrap:break-word}
 .crow .cdel{position:absolute;top:12px;right:12px;color:var(--bad)}
 .ck{display:inline-flex;gap:6px;align-items:center;cursor:pointer} .ck input{accent-color:var(--brand);width:17px;height:17px}
 @media(max-width:760px){.g-cnpj,.g-lic,.g-end,.g-bai,.g-fr,.cgrid{grid-template-columns:1fr}}
+.tags{display:flex;flex-wrap:wrap;gap:4px}
+.tpick{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+@media(max-width:640px){.tpick{grid-template-columns:1fr}}
+.qrbox{display:flex;flex-direction:column;align-items:center;gap:8px;padding:12px;min-height:280px;justify-content:center;text-align:center}
+.qrbox img{width:260px;height:260px;image-rendering:pixelated;border-radius:12px;border:1px solid var(--line);background:#fff;padding:8px}
+.qlist{display:flex;flex-direction:column;gap:12px}
+.qi .qq{margin:10px 0;font-size:14.5px;line-height:1.5;background:var(--surface-2);border-radius:10px;padding:10px 12px}
+.qi.done{opacity:.8} .qi .qa{font-size:13.5px;color:var(--ink-2)}
