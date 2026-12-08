@@ -59,12 +59,22 @@ const applySettings = () => evo(`/settings/set/${INSTANCE}`, "POST", EVO_SETTING
 async function state() { try { const j = await evo(`/instance/connectionState/${INSTANCE}`); return j?.instance?.state || j?.state || "close"; } catch (e) { return e.status === 404 ? "none" : "error:" + e.message; } }
 
 /* ---------- Groq ---------- */
-async function groqChat(messages, maxTokens = 600) {
+async function groqChat(messages, maxTokens = 600, model = GROQ_MODEL) {
   if (!GROQ_KEY) throw new Error("Falta GROQ_API_KEY no servidor.");
-  const r = await fetch("https://api.groq.com/openai/v1/chat/completions", { method: "POST", headers: { Authorization: `Bearer ${GROQ_KEY}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ model: GROQ_MODEL, messages, temperature: 0.2, max_tokens: maxTokens }), signal: AbortSignal.timeout(45000) });
-  const j = await r.json(); if (!r.ok) throw new Error(j?.error?.message || `Groq ${r.status}`);
-  return j.choices?.[0]?.message?.content?.trim() || "";
+  let last;
+  for (let attempt = 0; attempt < 3; attempt++) { // limite por minuto do Groq grátis: espera e tenta de novo; na última tentativa usa o modelo menor
+    const m = attempt === 2 ? "llama-3.1-8b-instant" : model;
+    try {
+      const r = await fetch("https://api.groq.com/openai/v1/chat/completions", { method: "POST", headers: { Authorization: `Bearer ${GROQ_KEY}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ model: m, messages, temperature: 0.2, max_tokens: maxTokens }), signal: AbortSignal.timeout(45000) });
+      const j = await r.json().catch(() => ({}));
+      if (r.ok) return j.choices?.[0]?.message?.content?.trim() || "";
+      last = new Error(j?.error?.message || `Groq ${r.status}`); console.error("groq", r.status, last.message);
+      if (r.status !== 429 && r.status < 500) break;
+      await new Promise(ok => setTimeout(ok, Math.min(20, Number(r.headers.get("retry-after")) || 4 * (attempt + 1)) * 1000));
+    } catch (e) { last = e; console.error("groq", e.message); await new Promise(ok => setTimeout(ok, 3000)); }
+  }
+  throw last || new Error("Groq indisponível");
 }
 async function groqTranscribe(base64, mime = "audio/ogg") {
   if (!GROQ_KEY) throw new Error("Falta GROQ_API_KEY no servidor.");
@@ -157,7 +167,7 @@ export async function handleIncoming(phone, text, kind, pushName) {
   }
   const conv = convFor(phone, who);
   saveMsg(conv, "in", text, kind);
-  const t = (text || "").trim();
+  const t = noMentions(text);
   if (!get("select 1 from wa_terms where phone=?", phone)) {
     if (/^aceito\b/i.test(t)) { run("insert or ignore into wa_terms(phone) values(?)", phone); log(null, who.unit_id, "assistente", `Termo de uso aceito por ${who.name || phone}`); return reply(conv, phone, `Obrigado, ${who.name || "franqueado"}! Pode mandar sua dúvida por texto ou áudio.`); }
     return reply(conv, phone, TERMO);
@@ -213,13 +223,15 @@ async function isQuestion(t) {
   } catch { return false; } // na dúvida, fica quieta
 }
 const pending = new Map(); // junta mensagens seguidas da mesma pessoa (12 s) antes de responder
+const noMentions = (t) => String(t || "").replace(/\s*@\d{6,}[,:]?/g, "").replace(/\s{2,}/g, " ").trim();
 export function handleGroup(gjid, phone, text, kind, pushName, quoted) {
+  text = noMentions(text);
   const g = get("select * from wa_groups where jid=?", gjid);
   if (!g) { run("insert or ignore into wa_groups(jid, seen_at) values(?, datetime('now'))", gjid); return; }
   run("update wa_groups set seen_at=datetime('now') where jid=?", gjid);
   if (!g.active || !g.unit_id) return;
   phone = digits(phone); const t = (text || "").trim();
-  if (isHQ(phone)) { learnFromTeam(g, phone, t, pushName, quoted); return; }
+  if (isHQ(phone)) { learnFromTeam(g, phone, t, pushName, quoted).catch(e => console.error("wa learn", e.message)); return; }
   const k = gjid + "|" + phone; const p = pending.get(k) || { texts: [], kind: "text" };
   if (t) p.texts.push(t); if (kind === "audio") p.kind = "audio"; p.quoted = quoted; p.pushName = pushName;
   clearTimeout(p.timer); p.timer = setTimeout(() => { pending.delete(k); groupQuestion(g, phone, p.texts.join("\n"), p.kind, p.pushName, p.quoted).catch(e => console.error("wa group", e)); }, 12000);
@@ -246,8 +258,19 @@ function dropFaq(docId) {
   if (!docId) return;
   run("delete from kb_fts where rowid in (select id from kb_chunks where doc_id=?)", docId); run("delete from kb_chunks where doc_id=?", docId); run("delete from kb_docs where id=? and source='faq'", docId);
 }
+/* a mensagem da equipe responde de fato a pergunta? ("vou analisar", "blz", "já te falo" não contam) */
+const WAITING = /\b(vou|vamos|irei|deixa eu)\s+(analisar|verificar|ver|olhar|checar|confirmar|consultar|responder|corrigir|fazer|pesquisar|levantar)|j[aá]\s+(te\s+)?(falo|respondo|retorno|volto|mando|passo)|um\s+momento|aguard|esper(a|em|ando)\b|daqui a pouco|mais tarde/i;
+async function isAnswer(q, a) {
+  a = String(a || "").trim(); if (a.length < 8 || ACK.test(a)) return false;
+  if (WAITING.test(a) && a.length < 120) return false;
+  try {
+    const r = await groqChat([{ role: "system", content: "Responda só SIM ou NAO." }, { role: "user", content: `PERGUNTA de um franqueado:\n"${String(q).slice(0, 600)}"\n\nMENSAGEM da franqueadora:\n"${a.slice(0, 800)}"\n\nA mensagem da franqueadora traz uma resposta/orientação de verdade para a pergunta (e não só "vou ver", "ok", brincadeira ou outro assunto)?` }], 3);
+    return /^s/i.test(r.trim());
+  } catch { return a.length > 40; }
+}
 const teamName = (phone, pushName) => all("select name, whatsapp from ia_contacts").find(c => same(c.whatsapp, phone))?.name || pushName || phone;
-function learnFromTeam(g, phone, t, pushName, quoted) {
+async function learnFromTeam(g, phone, t, pushName, quoted) {
+  t = noMentions(t);
   const conv = get("select * from wa_conversations where phone=? and status='aberta' order by id desc limit 1", g.jid);
   if (conv && t) saveMsg(conv, "out", `[Equipe · ${pushName || phone}] ${t}`, "equipe");
   if (!t || t.length < 3 || ACK.test(t)) return;
@@ -255,7 +278,7 @@ function learnFromTeam(g, phone, t, pushName, quoted) {
   // 3) continuação da mesma resposta
   const recent = get("select * from wa_escalations where phone=? and via='grupo' and answered_name=? and answered_at>datetime('now','-10 minutes') order by answered_at desc limit 1", g.jid, who);
   const quotedFromFranchisee = quoted?.qText && quoted.qText.trim().length >= 8 && !isHQ(quoted.qPhone);
-  if (recent && !quotedFromFranchisee) {
+  if (recent && !quotedFromFranchisee && await isAnswer(recent.question, t)) {
     const ans = (recent.answer + "\n" + t).slice(0, 4000);
     run("update wa_escalations set answer=?, answered_at=datetime('now') where id=?", ans, recent.id);
     if (recent.faq_doc_id) writeFaq(recent.faq_doc_id, recent.question, ans);
@@ -265,14 +288,16 @@ function learnFromTeam(g, phone, t, pushName, quoted) {
   let e = get("select * from wa_escalations where phone=? and status='aberta' and created_at>datetime('now','-24 hours') order by id desc limit 1", g.jid);
   if (quotedFromFranchisee && e && !e.question.includes(quoted.qText.trim().slice(0, 40))) e = null; // citou outra mensagem
   if (e) {
-    const faq = NO_FAQ.includes(e.topic) ? null : saveFaq(e.question, t);
+    if (!(await isAnswer(e.question, t))) return; // "vou analisar", "ok"... : a dúvida continua aberta
+    const faq = NO_FAQ.includes(e.topic) ? null : saveFaq(noMentions(e.question), t);
     run("update wa_escalations set status='respondida', answer=?, answered_name=?, via='grupo', answered_at=datetime('now'), faq_doc_id=? where id=?", t.slice(0, 4000), who, faq, e.id);
     log(null, g.unit_id, "assistente", `Dúvida #${e.id} respondida no grupo por ${who}${faq ? " e aprendida (FAQ)" : ""}`);
     return;
   }
   // 2) respondeu citando a pergunta de um franqueado (sem passar pela assistente)
   if (quotedFromFranchisee) {
-    const q = quoted.qText.trim().slice(0, 2000); const topic = topicOf(q);
+    const q = noMentions(quoted.qText).slice(0, 2000); const topic = topicOf(q);
+    if (!(await isAnswer(q, t))) return;
     const faq = NO_FAQ.includes(topic) ? null : saveFaq(q, t);
     const id = run("insert into wa_escalations(conv_id,unit_id,phone,contact_name,question,topic,reason,status,answer,answered_name,via,answered_at,faq_doc_id) values(?,?,?,?,?,?,?,'respondida',?,?,'grupo',datetime('now'),?)",
       conv?.id || null, g.unit_id, g.jid, `grupo ${g.name || ""}`.trim(), q, topic, "respondido direto no grupo pela equipe", t.slice(0, 4000), who, faq).lastInsertRowid;
@@ -283,7 +308,9 @@ async function groupQuestion(g, phone, t, kind, pushName, quoted) {
   const unit = get("select id, name from units where id=?", g.unit_id); if (!unit) return;
   const name = (allowedNumbers().find(a => same(a.digits, phone))?.name) || pushName || phone;
   const who = { unit_id: unit.id, unit_name: unit.name, name: `${name} (grupo ${g.name || unit.name})` };
-  const conv = convFor(g.jid, who);
+  const conv = convFor(g.jid, { unit_id: unit.id, name: `Grupo: ${g.name || unit.name}` });
+  if (!String(conv.contact_name || "").startsWith("Grupo:")) run("update wa_conversations set contact_name=? where id=?", `Grupo: ${g.name || unit.name}`, conv.id);
+  if (!t) return; // figurinha, foto sem legenda etc.
   saveMsg(conv, "in", `[${name}] ${t}`, kind);
   if (!(await isQuestion(t))) return;
   const first = String(name).split(" ")[0];
@@ -392,7 +419,7 @@ route("POST", "/wa/test", async (ctx) => { // teste da resposta sem WhatsApp: si
 });
 route("GET", "/wa/conversations", (ctx) => {
   onlyHQ(ctx);
-  return all(`select c.*, un.name unit_name, (select count(*) from wa_messages m where m.conv_id=c.id) msgs, (select text from wa_messages m where m.conv_id=c.id and m.dir='in' order by id limit 1) first_q
+  return all(`select c.*, un.name unit_name, (select count(*) from wa_messages m where m.conv_id=c.id) msgs, (select text from wa_messages m where m.conv_id=c.id and m.dir='in' and trim(substr(m.text, instr(m.text, ']') + 1))<>'' order by id limit 1) first_q
     from wa_conversations c left join units un on un.id=c.unit_id order by c.last_at desc limit 200`);
 });
 route("GET", "/wa/conversations/:id", (ctx) => { onlyHQ(ctx); return all("select * from wa_messages where conv_id=? order by id", ctx.params.id).map(m => ({ ...m, sources: m.sources ? JSON.parse(m.sources) : null })); });
