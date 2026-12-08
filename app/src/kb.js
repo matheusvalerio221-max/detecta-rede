@@ -231,7 +231,8 @@ const stem = (w) => w.length > 4 && /ns$/.test(w) ? w.slice(0, -2) + "m" : w.len
 export function searchKb(q, limit = 8) {
   const terms = [...new Set(String(q || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^\w\s]/g, " ").split(/\s+/).filter(w => w.length > 2 && !STOP.has(w)).map(stem))];
   if (!terms.length) return [];
-  const match = terms.map(t => `"${t}"*`).join(" OR ");
+  const alts = terms.flatMap(t => /m$/.test(t) && t.length > 3 ? [t, t.slice(0, -1) + "n"] : /ao$/.test(t) && t.length > 4 ? [t, t.slice(0, -2) + "o"] : [t]); // cupim/cupins, escorpião/escorpiões
+  const match = [...new Set(alts)].map(t => `"${t}"*`).join(" OR ");
   return all(`select k.id, k.ref, k.text, d.id doc_id, d.title, d.source, bm25(kb_fts, 1.0, 4.0) score, snippet(kb_fts, 0, '[[', ']]', ' … ', 24) snip
     from kb_fts join kb_chunks k on k.id=kb_fts.rowid join kb_docs d on d.id=k.doc_id where kb_fts match ? and d.use_ai=1 order by score limit ?`, match, limit);
 }

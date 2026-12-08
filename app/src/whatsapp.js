@@ -114,14 +114,22 @@ const PESQUISA = "Sua dúvida foi resolvida?\n*1* Sim\n*2* Em parte\n*3* Não";
 const EMERG = "⚠️ Em caso de acidente, intoxicação ou exposição a produto, ligue AGORA para o *Disque-Intoxicação 0800 722 6001* ou o *SAMU 192*. Siga a Ficha de Dados de Segurança (FDS) do produto.\nJá avisei a franqueadora.";
 const SYSTEM = (unit) => `Você é a Assistente Detecta, que tira dúvidas dos franqueados da rede Detecta (controle de pragas urbanas) pelo WhatsApp. Está falando com a unidade ${unit}.
 Regras obrigatórias:
-1. Responda SÓ com base nos TRECHOS fornecidos. Nunca use conhecimento de fora nem invente.
-2. Sempre termine com a fonte: "Fonte: <nome do material>, <página/slide se houver>".
-3. Se os trechos não respondem a pergunta, responda exatamente: [ENCAMINHAR] e mais nada.
-4. Pergunta vaga: faça UMA pergunta de esclarecimento curta.
-5. Preço e garantia: informe só a referência do material e diga que pode mudar conforme a análise do local.
-6. Produto químico: oriente seguir o rótulo e a FDS.
-7. Português simples, frases curtas, no máximo 6 linhas. Sem saudações longas. Não use markdown de títulos; pode usar *negrito* do WhatsApp.
-8. Caso de um cliente específico de outra unidade nunca vira resposta.`;
+1. Responda SÓ com base nos TRECHOS fornecidos (manuais, POPs, vídeos, folhetos e respostas aprovadas da rede). Nunca use conhecimento de fora nem invente.
+2. Os trechos vêm de VÁRIOS materiais: leia todos e JUNTE as informações úteis numa resposta completa e organizada (ex.: identificação, método, produto/princípio ativo, cuidados, frequência), sem repetir.
+3. Termine com as fontes usadas (até 3): "Fontes: <material>, <página/minuto>; <material>, …".
+4. Só se NENHUM trecho tiver relação com a pergunta, responda exatamente: [ENCAMINHAR] e mais nada. Se os trechos respondem em parte, responda o que eles dizem e diga o que falta confirmar com a franqueadora.
+5. Pergunta vaga: faça UMA pergunta de esclarecimento curta.
+6. Preço e garantia: informe só a referência do material e diga que pode mudar conforme a análise do local.
+7. Produto químico: oriente seguir o rótulo e a FDS.
+8. Português simples, frases curtas, em tópicos curtos quando ajudar; no máximo 12 linhas. Sem saudações longas. Não use markdown de títulos; pode usar *negrito* do WhatsApp.
+9. Caso de um cliente específico de outra unidade nunca vira resposta.`;
+/* busca ampla: pega muitos trechos e escolhe os melhores de materiais diferentes (máx. 3 por material, até 10) */
+function gather(q) {
+  const all_ = searchKb(q, 40), per = new Map(), out = [];
+  for (const h of all_) { const n = per.get(h.doc_id) || 0; if (n >= 3) continue; per.set(h.doc_id, n + 1); out.push(h); if (out.length >= 10) break; }
+  return out;
+}
+const srcList = (hits) => { const seen = new Set(), out = []; for (const h of hits) { if (seen.has(h.doc_id)) continue; seen.add(h.doc_id); out.push({ doc_id: h.doc_id, title: h.title, ref: h.ref }); if (out.length >= 4) break; } return out; };
 
 /* ---------- classificação de assunto ---------- */
 const RULES = [
@@ -187,16 +195,16 @@ export async function handleIncoming(phone, text, kind, pushName) {
   if (wantsHuman(t)) { await escalate(conv, who, phone, t, topic, "pedido de atendimento humano"); return reply(conv, phone, "Certo, encaminhei para a franqueadora. Você recebe a resposta aqui em até 4 horas úteis."); }
   if (topic === "juridico" || (topic === "emergencia")) { await escalate(conv, who, phone, t, topic, "assunto que exige a franqueadora"); return reply(conv, phone, "Esse assunto é tratado direto pela franqueadora. Já encaminhei e você recebe a resposta aqui em até 4 horas úteis."); }
 
-  const hits = searchKb(t, 6);
+  const hits = gather(t);
   if (!hits.length) { run("update wa_conversations set not_found=not_found+1 where id=?", conv.id); await escalate(conv, who, phone, t, topic, "não encontrado no material"); return reply(conv, phone, "Não encontrei isso nos manuais da rede. Encaminhei para a franqueadora e você recebe a resposta aqui em até 4 horas úteis."); }
   const ctx = hits.map((h, i) => `[${i + 1}] ${h.title}${h.ref ? " (" + h.ref + ")" : ""}:\n${h.text}`).join("\n\n");
   const hist = all("select dir, text from wa_messages where conv_id=? order by id desc limit 7", conv.id).reverse().slice(0, -1).map(m => ({ role: m.dir === "in" ? "user" : "assistant", content: (m.text || "").slice(0, 800) }));
   let ans;
-  try { ans = await groqChat([{ role: "system", content: SYSTEM(who.unit_name) }, ...hist, { role: "user", content: `TRECHOS DOS MATERIAIS:\n${ctx}\n\nPERGUNTA DO FRANQUEADO:\n${t}` }]); }
+  try { ans = await groqChat([{ role: "system", content: SYSTEM(who.unit_name) }, ...hist, { role: "user", content: `TRECHOS DOS MATERIAIS:\n${ctx}\n\nPERGUNTA DO FRANQUEADO:\n${t}` }], 900); }
   catch (e) { console.error("groq", e.message); await escalate(conv, who, phone, t, topic, "falha na IA"); return reply(conv, phone, "Tive um problema para consultar os manuais agora. Encaminhei sua dúvida para a franqueadora."); }
   if (!ans || /\[ENCAMINHAR\]/i.test(ans)) { run("update wa_conversations set not_found=not_found+1 where id=?", conv.id); await escalate(conv, who, phone, t, topic, "material não responde"); return reply(conv, phone, "Os manuais não respondem isso com segurança. Encaminhei para a franqueadora e você recebe a resposta aqui em até 4 horas úteis."); }
   if (topic === "comercial" && /pre[çc]o|valor|desconto/i.test(t)) ans += "\n\n_Valores são referência e podem mudar conforme a análise do local._";
-  return reply(conv, phone, ans, hits.slice(0, 3).map(h => ({ doc_id: h.doc_id, title: h.title, ref: h.ref })));
+  return reply(conv, phone, ans, srcList(hits));
 }
 /* =====================================================================
    GRUPOS: a assistente responde primeiro as dúvidas dos franqueados no grupo da unidade.
@@ -318,15 +326,15 @@ async function groupQuestion(g, phone, t, kind, pushName, quoted) {
   const rule = RULES.find(r => r.re.test(t)); const topic = topicOf(t);
   if (rule?.emergency) { await escalate(conv, who, g.jid, t, "emergencia", "emergência (grupo)"); return say(EMERG); }
   if (wantsHuman(t) || topic === "juridico" || topic === "emergencia") { await escalate(conv, who, g.jid, t, topic, "assunto da franqueadora (grupo)"); return say(`${first}, esse assunto é com a equipe da franqueadora. Já chamei e a resposta vem aqui no grupo em até 4 horas úteis.`); }
-  const hits = searchKb(t, 6);
+  const hits = gather(t);
   if (!hits.length) { run("update wa_conversations set not_found=not_found+1 where id=?", conv.id); await escalate(conv, who, g.jid, t, topic, "não encontrado no material (grupo)"); return say(`${first}, não encontrei isso nos manuais da rede. Já chamei a equipe da franqueadora, que responde aqui no grupo em até 4 horas úteis.`); }
   const ctx = hits.map((h, i) => `[${i + 1}] ${h.title}${h.ref ? " (" + h.ref + ")" : ""}:\n${h.text}`).join("\n\n");
   let ans;
-  try { ans = await groqChat([{ role: "system", content: SYSTEM(unit.name) + `\n9. Você está num GRUPO de WhatsApp. Comece chamando a pessoa pelo primeiro nome (${first}).` }, { role: "user", content: `TRECHOS DOS MATERIAIS:\n${ctx}\n\nPERGUNTA DE ${first.toUpperCase()}:\n${t}` }]); }
+  try { ans = await groqChat([{ role: "system", content: SYSTEM(unit.name) + `\n10. Você está num GRUPO de WhatsApp. Comece chamando a pessoa pelo primeiro nome (${first}).` }, { role: "user", content: `TRECHOS DOS MATERIAIS:\n${ctx}\n\nPERGUNTA DE ${first.toUpperCase()}:\n${t}` }], 900); }
   catch (e) { console.error("groq", e.message); await escalate(conv, who, g.jid, t, topic, "falha na IA (grupo)"); return say(`${first}, tive um problema para consultar os manuais agora. Já chamei a equipe da franqueadora.`); }
   if (!ans || /\[ENCAMINHAR\]/i.test(ans)) { run("update wa_conversations set not_found=not_found+1 where id=?", conv.id); await escalate(conv, who, g.jid, t, topic, "material não responde (grupo)"); return say(`${first}, os manuais não respondem isso com segurança. Já chamei a equipe da franqueadora, que responde aqui no grupo em até 4 horas úteis.`); }
   if (topic === "comercial" && /pre[çc]o|valor|desconto/i.test(t)) ans += "\n\n_Valores são referência e podem mudar conforme a análise do local._";
-  return say(ans, hits.slice(0, 3).map(h => ({ doc_id: h.doc_id, title: h.title, ref: h.ref })));
+  return say(ans, srcList(hits));
 }
 route("GET", "/wa/groups", async (ctx) => {
   onlyHQ(ctx); let fetched = false, error = null;
@@ -412,10 +420,10 @@ route("POST", "/wa/connect", async (ctx) => {
 route("POST", "/wa/logout", async (ctx) => { onlyHQ(ctx, true); await evo(`/instance/logout/${INSTANCE}`, "DELETE").catch(() => {}); log(ctx.user.id, null, "assistente", "WhatsApp da assistente desconectado"); return { ok: true }; });
 route("POST", "/wa/test", async (ctx) => { // teste da resposta sem WhatsApp: simula a pergunta e devolve o que a assistente responderia
   onlyHQ(ctx); const q = String(ctx.body.q || "").trim(); if (!q) bad("Digite a pergunta.");
-  const hits = searchKb(q, 6); if (!hits.length) return { answer: "(não encontrado nos materiais: seria encaminhado para a franqueadora)", sources: [] };
+  const hits = gather(q); if (!hits.length) return { answer: "(não encontrado nos materiais: seria encaminhado para a franqueadora)", sources: [] };
   const c = hits.map((h, i) => `[${i + 1}] ${h.title}${h.ref ? " (" + h.ref + ")" : ""}:\n${h.text}`).join("\n\n");
-  const ans = await groqChat([{ role: "system", content: SYSTEM("de teste") }, { role: "user", content: `TRECHOS DOS MATERIAIS:\n${c}\n\nPERGUNTA DO FRANQUEADO:\n${q}` }]);
-  return { answer: ans, sources: hits.slice(0, 3).map(h => ({ title: h.title, ref: h.ref })) };
+  const ans = await groqChat([{ role: "system", content: SYSTEM("de teste") }, { role: "user", content: `TRECHOS DOS MATERIAIS:\n${c}\n\nPERGUNTA DO FRANQUEADO:\n${q}` }], 900);
+  return { answer: ans, sources: srcList(hits) };
 });
 route("GET", "/wa/conversations", (ctx) => {
   onlyHQ(ctx);
