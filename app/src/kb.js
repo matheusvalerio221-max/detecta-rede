@@ -30,18 +30,36 @@ export function initKb() {
   `);
   setTimeout(() => { try { importSeed(); } catch (e) { console.error("kb seed", e.message); } }, 3000);
   const tick = () => { try { syncUniversity(); } catch (e) { console.error("kb sync", e.message); } };
-  setTimeout(tick, 4000); setInterval(tick, 10 * 60e3); // aulas novas da Universidade entram sozinhas a cada 10 min
+  setTimeout(tick, 4000); setInterval(tick, 10 * 60e3);
+  setTimeout(() => transcribePump().catch(e => console.error("stt", e.message)), 20e3); setInterval(() => transcribePump().catch(e => console.error("stt", e.message)), 5 * 60e3);
+  // imagens e PDFs escaneados lidos antes de existir o OCR: voltam para a fila
+  setTimeout(() => { try { run("delete from kb_fts where rowid in (select c.id from kb_chunks c join kb_docs d on d.id=c.doc_id where d.source='nota' and d.title like '%(texto lido do PDF)')"); run("delete from kb_chunks where doc_id in (select id from kb_docs where source='nota' and title like '%(texto lido do PDF)')"); run("delete from kb_docs where source='nota' and title like '%(texto lido do PDF)'"); /* o próprio sistema agora lê esses PDFs */ run("update kb_docs set status='pendente', error=null where status='erro' and (error like 'Formato sem leitura%' or error like 'Nenhum texto encontrado%') and file_id in (select id from files where mime like 'image/%' or mime='application/pdf')"); pump(); } catch {} }, 8000);
 }
 
 /* ---------- extração de texto ---------- */
 const clean = (t) => String(t || "").replace(/\r/g, "").replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").trim();
 const xmlText = (x) => x.replace(/<\/w:p>|<\/a:p>/g, "\n").replace(/<w:tab\/>/g, " ").replace(/<[^>]+>/g, "").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&#x([0-9a-f]+);/gi, (m, h) => String.fromCodePoint(parseInt(h, 16))).replace(/&#(\d+);/g, (m, n) => String.fromCodePoint(+n));
+/* OCR (tesseract, português): imagens e PDFs escaneados */
+async function ocrImage(file) { const { stdout } = await sh("tesseract", [file, "stdout", "-l", "por", "--psm", "3"], { maxBuffer: 20e6, timeout: 180e3 }); return clean(stdout); }
+async function ocrPdf(filePath) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ocr-"));
+  try {
+    await sh("pdftoppm", ["-r", "200", "-png", "-l", "120", filePath, path.join(dir, "p")], { timeout: 600e3 }); // até 120 páginas
+    const pages = fs.readdirSync(dir).filter(f => f.endsWith(".png")).sort((a, b) => parseInt(a.match(/(\d+)\.png$/)[1]) - parseInt(b.match(/(\d+)\.png$/)[1]));
+    const out = [];
+    for (const pg of pages) { const t = await ocrImage(path.join(dir, pg)).catch(() => ""); if (t.length > 20) out.push({ ref: `pág. ${parseInt(pg.match(/(\d+)\.png$/)[1])}`, text: t }); }
+    return out;
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
 async function extract(filePath, ext) { // -> [{ref, text}]
   ext = ext.toLowerCase();
   if (ext === "pdf") {
     const { stdout } = await sh("pdftotext", ["-layout", "-enc", "UTF-8", filePath, "-"], { maxBuffer: 80e6 });
-    return stdout.split("\f").map((t, i) => ({ ref: `pág. ${i + 1}`, text: clean(t) })).filter(p => p.text.length > 20);
+    const pages = stdout.split("\f").map((t, i) => ({ ref: `pág. ${i + 1}`, text: clean(t) })).filter(p => p.text.length > 20);
+    if (pages.length) return pages;
+    return ocrPdf(filePath); // PDF escaneado: lê as páginas como imagem
   }
+  if (["png", "jpg", "jpeg", "webp", "gif"].includes(ext)) { const t = await ocrImage(filePath); return t.length > 15 ? [{ ref: "imagem", text: t }] : []; }
   if (ext === "docx") { const { stdout } = await sh("unzip", ["-p", filePath, "word/document.xml"], { maxBuffer: 80e6 }); return [{ ref: null, text: clean(xmlText(stdout)) }]; }
   if (ext === "pptx") {
     const { stdout: list } = await sh("unzip", ["-l", filePath], { maxBuffer: 10e6 }); // funciona no unzip do Alpine (busybox) e no Info-ZIP
@@ -94,6 +112,55 @@ function rebuildFts() {
   for (const c of all("select k.id, k.text, d.title from kb_chunks k join kb_docs d on d.id=k.doc_id")) run("insert into kb_fts(rowid,text,title) values(?,?,?)", c.id, c.text, c.title);
 }
 
+/* ---------- transcrição de vídeos/áudios (Groq Whisper, grátis) ----------
+   Extrai o áudio (mono, 16 kHz, 32 kbps), corta em pedaços de 10 min e transcreve com marcação de tempo.
+   Respeita o limite gratuito do Groq: se ele pedir para esperar, tenta de novo mais tarde. */
+const GROQ_KEY = process.env.GROQ_API_KEY || "";
+let tBusy = false, tPauseUntil = 0;
+const mmss = (s) => { s = Math.max(0, Math.round(s)); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60; return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(x).padStart(2, "0"); };
+async function whisper(file) {
+  const fd = new FormData(); fd.append("file", new Blob([fs.readFileSync(file)], { type: "audio/mpeg" }), "audio.mp3");
+  fd.append("model", "whisper-large-v3-turbo"); fd.append("language", "pt"); fd.append("response_format", "verbose_json");
+  const r = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", { method: "POST", headers: { Authorization: `Bearer ${GROQ_KEY}` }, body: fd, signal: AbortSignal.timeout(180e3) });
+  const j = await r.json().catch(() => ({}));
+  if (r.status === 429) { const e = new Error("limite"); e.retry = Number(r.headers.get("retry-after")) || 900; throw e; }
+  if (!r.ok) throw new Error(j?.error?.message || `Groq ${r.status}`);
+  return j;
+}
+export async function transcribePump() {
+  if (tBusy || !GROQ_KEY || Date.now() < tPauseUntil) return; tBusy = true;
+  try {
+    for (;;) {
+      const d = get("select d.*, f.stored, f.mime from kb_docs d join files f on f.id=d.file_id where d.status in ('transcrever','transcrevendo') and d.use_ai=1 order by d.status='transcrevendo' desc, d.id limit 1"); if (!d) break;
+      run("update kb_docs set status='transcrevendo', error=null where id=?", d.id);
+      const src = path.join(UPLOAD_DIR, d.stored); if (!fs.existsSync(src)) { run("update kb_docs set status='erro', error='Vídeo não encontrado no servidor.' where id=?", d.id); continue; }
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "stt-"));
+      try {
+        await sh("ffmpeg", ["-y", "-v", "error", "-i", src, "-vn", "-ac", "1", "-ar", "16000", "-b:a", "32k", "-f", "segment", "-segment_time", "600", path.join(dir, "a%03d.mp3")], { timeout: 1800e3 });
+        const parts = fs.readdirSync(dir).filter(f => f.endsWith(".mp3")).sort();
+        const prev = (() => { try { return JSON.parse(get("select note from kb_docs where id=?", d.id)?.note || "null"); } catch { return null; } })();
+        const done = prev && prev.parts === parts.length ? prev.segs : []; let start = prev && prev.parts === parts.length ? prev.next : 0;
+        for (let i = start; i < parts.length; i++) {
+          const j = await whisper(path.join(dir, parts[i]));
+          for (const sg of j.segments || []) done.push({ t: i * 600 + sg.start, text: String(sg.text || "").trim() });
+          if (!(j.segments || []).length && j.text) done.push({ t: i * 600, text: j.text.trim() });
+          run("update kb_docs set note=? where id=?", JSON.stringify({ parts: parts.length, next: i + 1, segs: done }), d.id); // progresso salvo (retoma se parar)
+        }
+        // agrupa em blocos de ~1100 caracteres com o minuto inicial
+        const chunks = []; let cur = "", t0 = 0;
+        for (const sg of done) { if (!cur) t0 = sg.t; cur += (cur ? " " : "") + sg.text; if (cur.length > 1000) { chunks.push({ ref: `vídeo ${mmss(t0)}`, text: cur }); cur = ""; } }
+        if (cur.trim()) chunks.push({ ref: `vídeo ${mmss(t0)}`, text: cur });
+        run("update kb_docs set note=null where id=?", d.id);
+        saveChunks(d, chunks.filter(c => c.text.length > 15));
+        if (!chunks.length) run("update kb_docs set error='Vídeo sem fala para transcrever.' where id=?", d.id);
+      } catch (e) {
+        if (e.retry) { run("update kb_docs set status='transcrevendo', error=? where id=?", `Aguardando o limite gratuito do Groq (retoma sozinho)`, d.id); tPauseUntil = Date.now() + Math.min(3600, e.retry) * 1000; break; }
+        run("update kb_docs set status='erro', error=? where id=?", String(e.message || e).slice(0, 300), d.id);
+      } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    }
+  } finally { tBusy = false; }
+}
+
 /* ---------- fila de leitura ---------- */
 let busy = false;
 async function pump() {
@@ -114,8 +181,9 @@ async function processDoc(d) {
   }
   if (!d.file_id) throw new Error("Sem arquivo.");
   const f = get("select * from files where id=?", d.file_id); if (!f) throw new Error("Arquivo não encontrado.");
-  if (/^video\//.test(f.mime) || /^audio\//.test(f.mime)) { run("update kb_docs set status='transcrever', updated_at=datetime('now') where id=?", d.id); return; }
-  const ext = (f.filename.split(".").pop() || "").toLowerCase();
+  if (/^video\//.test(f.mime) || /^audio\//.test(f.mime)) { run("update kb_docs set status='transcrever', error=null, updated_at=datetime('now') where id=?", d.id); setTimeout(transcribePump, 2000); return; }
+  let ext = (f.filename.split(".").pop() || "").toLowerCase();
+  if (/^image\//.test(f.mime)) ext = (f.stored.split(".").pop() || "png").toLowerCase();
   const p = path.join(UPLOAD_DIR, f.stored); if (!fs.existsSync(p)) throw new Error("Arquivo não encontrado no servidor.");
   saveChunks(d, chunk(await extract(p, ext)));
 }
@@ -172,7 +240,7 @@ route("GET", "/kb", (ctx) => {
   onlyHQ(ctx);
   const docs = all(`select d.*, f.filename, f.mime, f.size from kb_docs d left join files f on f.id=d.file_id order by d.source='upload' desc, d.category, d.title`);
   const st = (s) => docs.filter(d => d.status === s).length;
-  return { docs, stats: { total: docs.length, pronto: st("pronto"), lendo: st("pendente") + st("lendo"), transcrever: st("transcrever"), erro: st("erro"), chunks: docs.reduce((a, d) => a + d.chunks, 0), chars: docs.reduce((a, d) => a + d.chars, 0), ai: docs.filter(d => d.use_ai).length } };
+  return { docs, stats: { total: docs.length, pronto: st("pronto"), lendo: st("pendente") + st("lendo"), transcrever: st("transcrever") + st("transcrevendo"), erro: st("erro"), chunks: docs.reduce((a, d) => a + d.chunks, 0), chars: docs.reduce((a, d) => a + d.chars, 0), ai: docs.filter(d => d.use_ai).length } };
 });
 route("POST", "/kb/sync", (ctx) => { onlyHQ(ctx); return syncUniversity(); });
 const KB_EXT = { pdf: "application/pdf", docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",

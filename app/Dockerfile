@@ -1,6 +1,6 @@
 FROM node:22-alpine
-# ffmpeg (marca d'água em vídeos/imagens) e poppler-utils (PDF -> páginas)
-RUN apk add --no-cache ffmpeg poppler-utils
+# ffmpeg (marca d'água, áudio dos vídeos), poppler-utils (PDF -> páginas), tesseract (leitura de imagens e PDFs escaneados)
+RUN apk add --no-cache ffmpeg poppler-utils tesseract-ocr tesseract-ocr-data-por
 WORKDIR /app
 ENV NODE_ENV=production DATA_DIR=/data
 COPY package.json ./

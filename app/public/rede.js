@@ -410,12 +410,12 @@ const soonView = (title, eyebrow, text, feats) => async () => {
 views.kb = async () => {
   const k = await api("/kb"); const st = k.stats;
   const SRC = { universidade: ["Universidade", "mid"], upload: ["Só para a IA", "info"], faq: ["FAQ da Rede", "ok"], nota: ["Escrito no painel", "info"] };
-  const STT = { pronto: ["Lido", "ok"], pendente: ["Na fila", "n"], lendo: ["Lendo…", "info"], transcrever: ["Vídeo: transcrever na Etapa 2", "warn"], erro: ["Erro", "bad"] };
+  const STT = { pronto: ["Lido", "ok"], pendente: ["Na fila", "n"], lendo: ["Lendo…", "info"], transcrever: ["Vídeo na fila para transcrever", "warn"], transcrevendo: ["Transcrevendo o vídeo…", "info"], erro: ["Erro", "bad"] };
   const kb = n => n > 1e6 ? (n / 1e6).toFixed(1) + " M" : n > 1e3 ? Math.round(n / 1e3) + " mil" : String(n);
   $("#view").innerHTML = `<div class="hd"><div><div class="eyebrow">Base da Assistente IA</div><h2>Central de Conhecimento</h2><p>Tudo que a assistente do WhatsApp sabe. Os materiais da Universidade entram sozinhos, sem duplicar arquivo: aqui fica só o texto. Documentos que o franqueado não deve ver (leis, POPs, modelos) sobem como "Só para a IA".</p></div>
     <div class="act"><button class="btn" id="kbSync">${IC.down} Atualizar da Universidade</button><button class="btn" id="kbNote">${IC.text} Escrever informação</button><label class="btn p">${IC.upl} Enviar documento só para a IA<input type="file" id="kbUp" multiple accept=".pdf,.docx,.pptx,.xlsx,.xlsm,.txt,.md,.csv,.vtt,.srt" style="display:none"></label></div></div>
     <div class="grid g4">${tile(I.kb, "Materiais na base", st.total, `${st.ai} usados pela IA`, "t-navy")}${tile(IC.check, "Lidos", st.pronto, `${kb(st.chunks)} trechos · ${kb(st.chars)} caracteres`, "t-green")}
-      ${tile(IC.video, "Vídeos para transcrever", st.transcrever, "entram com a Assistente (Etapa 2)", "t-amber")}${tile(IC.alert, "Com erro", st.erro, st.lendo ? `${st.lendo} na fila de leitura` : "nada na fila", "t-blue")}</div>
+      ${tile(IC.video, "Vídeos para transcrever", st.transcrever, st.transcrever ? "transcrevendo sozinho, um por vez" : "todos transcritos", "t-amber")}${tile(IC.alert, "Com erro", st.erro, st.lendo ? `${st.lendo} na fila de leitura` : "nada na fila", "t-blue")}</div>
     <div class="card" style="margin-top:16px"><h3>Teste: o que a IA encontra <span class="sub">digite uma dúvida como o franqueado escreveria</span></h3>
       <form id="kbQ" class="row"><input class="in" name="q" placeholder="Ex.: qual o prazo de garantia para barata?" style="flex:1;min-width:220px"><button class="btn p">Buscar</button></form><div id="kbRes"></div></div>
     <div class="card" style="margin-top:16px;padding:6px 8px"><div class="tw"><table class="fit"><colgroup><col style="width:40%"><col style="width:14%"><col style="width:17%"><col style="width:10%"><col style="width:10%"><col style="width:9%"></colgroup>
