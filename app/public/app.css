@@ -520,3 +520,4 @@ td{overflow-wrap:break-word}
 .btn.ghost:hover{background:var(--soft,#F2F4F8)}
 @media (max-width:700px){.lib-t th:nth-child(2),.lib-t td:nth-child(2),.lib-t th:nth-child(3),.lib-t td:nth-child(3){display:none}}
 .li-ic.xl{background:#E3F4E8;color:#1D7044}
+.in.bad-in{border-color:var(--bad);box-shadow:0 0 0 3px rgba(214,64,43,.12)}

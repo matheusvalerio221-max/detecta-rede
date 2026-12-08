@@ -4,6 +4,12 @@ const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "
 const P = s => (typeof s === "string" && !/[TZ]/.test(s)) ? new Date(s.replace(" ", "T") + "Z") : new Date(s);
 const dt = s => s ? P(s).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "—";
 const d = s => s ? new Date(s.length === 10 ? s + "T12:00" : s).toLocaleDateString("pt-BR") : "—";
+/* máscara de telefone/WhatsApp: (19) 99999-9999 — em todo campo com data-phone */
+const maskPhone = v => { let d = String(v || "").replace(/\D/g, ""); if (d.length > 11 && d.startsWith("55")) d = d.slice(2); d = d.slice(0, 11);
+  if (d.length <= 2) return d ? `(${d}` : ""; if (d.length <= 6) return `(${d.slice(0, 2)}) ${d.slice(2)}`;
+  if (d.length <= 10) return `(${d.slice(0, 2)}) ${d.slice(2, 6)}-${d.slice(6)}`; return `(${d.slice(0, 2)}) ${d.slice(2, 7)}-${d.slice(7)}`; };
+document.addEventListener("input", e => { const el = e.target; if (!el.matches?.("input[data-phone]")) return; const m = maskPhone(el.value); if (m !== el.value) { el.value = m; el.setSelectionRange?.(m.length, m.length); } });
+document.addEventListener("blur", e => { const el = e.target; if (!el.matches?.("input[data-phone]") || !el.value) return; const n = el.value.replace(/\D/g, "").length; el.classList.toggle("bad-in", n !== 10 && n !== 11); el.title = n === 10 || n === 11 ? "" : "Use DDD + número, ex.: (19) 99999-9999"; }, true);
 const toast = m => { const t = $("#toast"); t.textContent = m; t.classList.add("show"); clearTimeout(t._x); t._x = setTimeout(() => t.classList.remove("show"), 2500); };
 async function api(path, opts = {}) {
   const r = await fetch("/api" + path, { headers: { "Content-Type": "application/json" }, credentials: "same-origin", ...opts, body: opts.body ? JSON.stringify(opts.body) : undefined });
@@ -242,7 +248,7 @@ function unitModal(u) {
   const crow = c => `<div class="crow"><div class="cgrid"><div><label class="f">Nome</label><input class="in" data-c="name" value="${esc(c.name || "")}" placeholder="Ex.: Viviane"></div>
       <div><label class="f">Cargo / setor</label><input class="in" data-c="role" value="${esc(c.role || "")}" placeholder="Ex.: Franqueada, Qualidade"></div>
       <div><label class="f">E-mail</label><input class="in" type="email" data-c="email" value="${esc(c.email || "")}"></div>
-      <div><label class="f">WhatsApp</label><input class="in" data-c="whatsapp" value="${esc(c.whatsapp || "")}" placeholder="(19) 99999-9999"></div></div>
+      <div><label class="f">WhatsApp</label><input class="in" data-c="whatsapp" data-phone inputmode="tel" maxlength="15" value="${esc(maskPhone(c.whatsapp || ""))}" placeholder="(19) 99999-9999"></div></div>
     <div class="row small" style="margin-top:8px;gap:16px"><label class="ck"><input type="checkbox" data-c="comms" ${c.comms ? "checked" : ""}> Recebe comunicados</label><label class="ck"><input type="checkbox" data-c="aval" ${c.aval ? "checked" : ""}> Recebe avaliações</label><label class="ck"><input type="checkbox" data-c="ia" ${c.ia ? "checked" : ""}> Usa a Assistente IA</label></div>
     <button type="button" class="btn s cdel" title="Remover contato" aria-label="Remover contato">${IC.x}</button></div>`;
   const bg = modal(u.id ? "Editar unidade" : "Nova unidade", `
@@ -267,13 +273,14 @@ function unitModal(u) {
   bg.querySelector("#cAdd").onclick = () => { list.insertAdjacentHTML("beforeend", crow({ comms: true, aval: false, ia: true })); list.lastElementChild.querySelector("input").focus(); };
   list.addEventListener("click", e => { const d = e.target.closest(".cdel"); if (d) { if (list.children.length > 1) d.closest(".crow").remove(); else d.closest(".crow").querySelectorAll("input[data-c]:not([type=checkbox])").forEach(i => i.value = ""); } });
   const set = (n, v) => { const i = bg.querySelector(`[name=${n}]`); if (i && v != null && v !== "") i.value = v; };
+  const tc = s => String(s || "").toLowerCase().replace(/(^|[\s\-/(])([^\s\-/(])/g, (m, a, b) => a + b.toUpperCase()).replace(/\s(De|Da|Do|Das|Dos|E)(?=\s)/g, w => w.toLowerCase());
   bg.querySelector("#cnpjBtn").onclick = async () => {
     const d = bg.querySelector("[name=cnpj]").value.replace(/\D/g, ""); if (d.length !== 14) return toast("Digite os 14 números do CNPJ");
     const b = bg.querySelector("#cnpjBtn"); b.disabled = true; b.textContent = "Buscando…";
     try { const r = await fetch(`https://brasilapi.com.br/api/cnpj/v1/${d}`); if (!r.ok) throw new Error(); const x = await r.json();
       set("cnpj", d.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, "$1.$2.$3/$4-$5")); set("razao_social", x.razao_social);
-      if (!bg.querySelector("[name=name]").value) set("name", x.nome_fantasia || x.razao_social);
-      set("cep", String(x.cep || "").replace(/^(\d{5})(\d{3})$/, "$1-$2")); set("endereco", [x.descricao_tipo_de_logradouro, x.logradouro].filter(Boolean).join(" ")); set("numero", x.numero); set("complemento", x.complemento); set("bairro", x.bairro); set("city", x.municipio ? x.municipio.charAt(0) + x.municipio.slice(1).toLowerCase().replace(/(^|\s)\S/g, s => s.toUpperCase()) : ""); set("state", x.uf);
+      if (!bg.querySelector("[name=name]").value) set("name", tc(x.nome_fantasia || x.razao_social));
+      set("cep", String(x.cep || "").replace(/^(\d{5})(\d{3})$/, "$1-$2")); set("endereco", tc([x.descricao_tipo_de_logradouro, x.logradouro].filter(Boolean).join(" "))); set("numero", x.numero); set("complemento", tc(x.complemento)); set("bairro", tc(x.bairro)); set("city", tc(x.municipio)); set("state", x.uf);
       if (x.data_inicio_atividade && !bg.querySelector("[name=opened_at]").value) set("opened_at", x.data_inicio_atividade);
       toast("Dados da Receita preenchidos. Confira antes de salvar."); }
     catch { toast("Não encontrei esse CNPJ. Preencha à mão."); } finally { b.disabled = false; b.textContent = "Buscar"; }

@@ -7,6 +7,16 @@ import { HttpError } from "./server.js";
 import { sign, cookieHeader, hashPassword, checkPassword, can, isNetwork, ROLES, DEFAULT_PERMS } from "./auth.js";
 
 export const routes = [];
+/* telefone/WhatsApp sempre no mesmo formato: (19) 99999-9999 */
+export function fmtPhone(s) {
+  let d = String(s || "").replace(/\D/g, ""); if ((d.length === 12 || d.length === 13) && d.startsWith("55")) d = d.slice(2);
+  if (d.length === 11) return `(${d.slice(0, 2)}) ${d.slice(2, 7)}-${d.slice(7)}`;
+  if (d.length === 10) return `(${d.slice(0, 2)}) ${d.slice(2, 6)}-${d.slice(6)}`;
+  return String(s || "").trim();
+}
+/* nome de cidade: "Poços de Caldas", nunca "POÇOS DE CALDAS" ou "AMericana" */
+export const titleCity = (s) => String(s || "").trim().toLowerCase().replace(/(^|[\s\-'])([^\s\-'])/g, (m, a, b) => a + b.toUpperCase()).replace(/\s(De|Da|Do|Das|Dos|E)(?=\s)/g, w => w.toLowerCase());
+export const phoneOk = (s) => { let d = String(s || "").replace(/\D/g, ""); if ((d.length === 12 || d.length === 13) && d.startsWith("55")) d = d.slice(2); return d.length === 10 || d.length === 11; };
 export const route = (method, pattern, handler, opts = {}) => routes.push({ method, re: new RegExp("^" + pattern.replace(/:(\w+)/g, "(?<$1>[^/]+)") + "/?$"), handler, ...opts });
 export const need = (ctx, mod, action = 0) => { if (!can(ctx.user, mod, action)) throw new HttpError(403, "Sem permissão para esta ação."); };
 export const bad = (msg) => { throw new HttpError(400, msg); };
@@ -129,7 +139,8 @@ route("GET", "/units", (ctx) => all(`select u.*, (select count(*) from users x w
 const UNIT_EXTRA = ["razao_social", "cep", "endereco", "numero", "complemento", "bairro", "licenca_num", "licenca_validade", "obs"];
 const unitVals = (b) => {
   const contacts = (Array.isArray(b.contacts) ? b.contacts : []).map(c => ({ name: String(c.name || "").trim().slice(0, 80), role: String(c.role || "").trim().slice(0, 60), email: String(c.email || "").trim().slice(0, 120),
-    whatsapp: String(c.whatsapp || "").trim().slice(0, 30), comms: !!c.comms, aval: !!c.aval, ia: !!c.ia })).filter(c => c.name || c.email || c.whatsapp).slice(0, 20);
+    whatsapp: fmtPhone(c.whatsapp).slice(0, 30), comms: !!c.comms, aval: !!c.aval, ia: !!c.ia })).filter(c => c.name || c.email || c.whatsapp).slice(0, 20);
+  for (const c of contacts) if (c.whatsapp && !phoneOk(c.whatsapp)) bad(`WhatsApp de ${c.name || "um contato"} incompleto. Use DDD + número, ex.: (19) 99999-9999.`);
   const main = contacts[0] || {};
   return { contacts, phone: b.phone || main.whatsapp || null, email: b.email || main.email || null };
 };
@@ -137,7 +148,7 @@ route("POST", "/units", (ctx) => {
   need(ctx, "units", 1); const b = ctx.body; if (!b.name?.trim()) bad("Informe o nome da unidade.");
   const v = unitVals(b);
   const r = run(`insert into units(name,city,state,franchisee,phone,email,cnpj,status,opened_at,contacts,${UNIT_EXTRA.join(",")}) values(?,?,?,?,?,?,?,?,?,?,${UNIT_EXTRA.map(() => "?").join(",")})`,
-    b.name.trim(), b.city || null, b.state || "SP", b.franchisee || null, v.phone, v.email, b.cnpj || null, b.status || "ativa", b.opened_at || null, JSON.stringify(v.contacts), ...UNIT_EXTRA.map(k => (b[k] ?? "").toString().trim() || null));
+    b.name.trim(), titleCity(b.city) || null, b.state || "SP", b.franchisee || null, v.phone, v.email, b.cnpj || null, b.status || "ativa", b.opened_at || null, JSON.stringify(v.contacts), ...UNIT_EXTRA.map(k => (b[k] ?? "").toString().trim() || null));
   log(ctx.user.id, r.lastInsertRowid, "unidade", `Unidade "${b.name}" cadastrada`);
   return get("select * from units where id=?", r.lastInsertRowid);
 });
@@ -145,7 +156,7 @@ route("PUT", "/units/:id", (ctx) => {
   need(ctx, "units", 2); const b = ctx.body; scoped(ctx, ctx.params.id); if (!b.name?.trim()) bad("Informe o nome da unidade.");
   const v = unitVals(b);
   run(`update units set name=?,city=?,state=?,franchisee=?,phone=?,email=?,cnpj=?,status=?,opened_at=?,contacts=?,${UNIT_EXTRA.map(k => k + "=?").join(",")} where id=?`,
-    b.name.trim(), b.city || null, b.state || "SP", b.franchisee || null, v.phone, v.email, b.cnpj || null, b.status || "ativa", b.opened_at || null, JSON.stringify(v.contacts), ...UNIT_EXTRA.map(k => (b[k] ?? "").toString().trim() || null), ctx.params.id);
+    b.name.trim(), titleCity(b.city) || null, b.state || "SP", b.franchisee || null, v.phone, v.email, b.cnpj || null, b.status || "ativa", b.opened_at || null, JSON.stringify(v.contacts), ...UNIT_EXTRA.map(k => (b[k] ?? "").toString().trim() || null), ctx.params.id);
   log(ctx.user.id, Number(ctx.params.id), "unidade", `Cadastro da unidade "${b.name.trim()}" atualizado`);
   return get("select * from units where id=?", ctx.params.id);
 });

@@ -17,6 +17,7 @@ const int = (v, d = 0) => Number.isFinite(parseInt(v, 10)) ? parseInt(v, 10) : d
 const onlyHQ = (ctx) => { if (!isNetwork(ctx.user)) throw new HttpError(403, "Apenas a franqueadora acessa a Central de Conhecimento."); };
 
 export function initKb() {
+  try { db.exec("ALTER TABLE kb_docs ADD COLUMN note TEXT"); } catch {}
   db.exec(`
   CREATE TABLE IF NOT EXISTS kb_docs (
     id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, lesson_id INTEGER, file_id INTEGER, title TEXT NOT NULL, category TEXT,
@@ -33,7 +34,7 @@ export function initKb() {
 
 /* ---------- extração de texto ---------- */
 const clean = (t) => String(t || "").replace(/\r/g, "").replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").trim();
-const xmlText = (x) => x.replace(/<\/w:p>|<\/a:p>/g, "\n").replace(/<w:tab\/>/g, " ").replace(/<[^>]+>/g, "").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'");
+const xmlText = (x) => x.replace(/<\/w:p>|<\/a:p>/g, "\n").replace(/<w:tab\/>/g, " ").replace(/<[^>]+>/g, "").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&#x([0-9a-f]+);/gi, (m, h) => String.fromCodePoint(parseInt(h, 16))).replace(/&#(\d+);/g, (m, n) => String.fromCodePoint(+n));
 async function extract(filePath, ext) { // -> [{ref, text}]
   ext = ext.toLowerCase();
   if (ext === "pdf") {
@@ -46,6 +47,21 @@ async function extract(filePath, ext) { // -> [{ref, text}]
     const slides = [...new Set(list.match(/ppt\/slides\/slide\d+\.xml/g) || [])].sort((a, b) => parseInt(a.match(/\d+/)) - parseInt(b.match(/\d+/)));
     const out = [];
     for (const s of slides) { const { stdout } = await sh("unzip", ["-p", filePath, s], { maxBuffer: 20e6 }); const t = clean(xmlText(stdout)); if (t) out.push({ ref: `slide ${s.match(/\d+/)[0]}`, text: t }); }
+    return out;
+  }
+  if (ext === "xlsx" || ext === "xlsm") { // planilha: cada linha vira "célula | célula | ..."
+    const { stdout: list } = await sh("unzip", ["-l", filePath], { maxBuffer: 10e6 });
+    let shared = []; if (/xl\/sharedStrings\.xml/.test(list)) { const { stdout } = await sh("unzip", ["-p", filePath, "xl/sharedStrings.xml"], { maxBuffer: 80e6 }); shared = [...stdout.matchAll(/<si>([\s\S]*?)<\/si>/g)].map(m => xmlText(m[1]).trim()); }
+    const sheets = [...new Set(list.match(/xl\/worksheets\/sheet\d+\.xml/g) || [])].sort((a, b) => parseInt(a.match(/\d+/)) - parseInt(b.match(/\d+/)));
+    const out = [];
+    for (const sh_ of sheets) {
+      const { stdout } = await sh("unzip", ["-p", filePath, sh_], { maxBuffer: 80e6 });
+      const rows = [...stdout.matchAll(/<row[^>]*>([\s\S]*?)<\/row>/g)].map(r => [...r[1].matchAll(/<c([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)].map(c => {
+        const attrs = c[1], inner = c[2] || ""; const v = (inner.match(/<v>([\s\S]*?)<\/v>/) || [])[1]; const is = (inner.match(/<is>([\s\S]*?)<\/is>/) || [])[1];
+        if (/t="s"/.test(attrs) && v != null) return shared[+v] || ""; if (is) return xmlText(is).trim(); return v != null ? xmlText(v).trim() : "";
+      }).filter(Boolean).join(" | ")).filter(Boolean);
+      if (rows.length) out.push({ ref: `planilha ${sh_.match(/\d+/)[0]}`, text: clean(rows.join("\n")) });
+    }
     return out;
   }
   if (["txt", "md", "csv", "vtt", "srt"].includes(ext)) return [{ ref: null, text: clean(fs.readFileSync(filePath, "utf8")) }];
@@ -90,7 +106,7 @@ async function pump() {
   } finally { busy = false; }
 }
 async function processDoc(d) {
-  if (d.lesson_id) {
+  if (d.lesson_id > 0) { // aula de curso (Biblioteca usa lesson_id negativo: vai direto ao arquivo)
     const l = get("select l.*, c.title course_title from lessons l join courses c on c.id=l.course_id where l.id=?", d.lesson_id);
     if (!l) throw new Error("Aula não existe mais.");
     if (l.kind === "text") return saveChunks(d, chunk([{ ref: null, text: clean(l.content) }]));
@@ -105,6 +121,7 @@ async function processDoc(d) {
 
 /* ---------- sincronizar com a Universidade (sem copiar arquivos) ---------- */
 export function syncUniversity() {
+  run("update kb_docs set status='pendente', error=null where source='universidade' and status='erro' and lesson_id<0 and error='Aula não existe mais.'"); // corrige os da Biblioteca lidos com a regra antiga
   const lessons = all(`select l.id, l.title, l.kind, l.file_id, l.content, c.title course_title, c.category, f.mime from lessons l join courses c on c.id=l.course_id
     left join files f on f.id=l.file_id where l.active=1 and c.active=1 and (l.kind='text' or l.file_id is not null)`);
   // Biblioteca: cada arquivo entra com lesson_id negativo (-id do item), título = caminho das pastas
@@ -148,12 +165,13 @@ route("GET", "/kb", (ctx) => {
 });
 route("POST", "/kb/sync", (ctx) => { onlyHQ(ctx); return syncUniversity(); });
 const KB_EXT = { pdf: "application/pdf", docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", xlsm: "application/vnd.ms-excel.sheet.macroEnabled.12",
   txt: "text/plain", md: "text/markdown", csv: "text/csv", vtt: "text/vtt", srt: "text/plain", mp4: "video/mp4", mp3: "audio/mpeg", m4a: "audio/mp4", ogg: "audio/ogg" };
 route("POST", "/kb/upload", (ctx) => {
   onlyHQ(ctx); if (!can(ctx.user, "university", 1)) throw new HttpError(403, "Sem permissão.");
   const filename = decodeURIComponent(ctx.query.filename || "documento").replace(/[\\/:*?"<>|]/g, "_").slice(0, 160);
   const ext = filename.split(".").pop().toLowerCase(); const mime = KB_EXT[ext];
-  if (!mime) bad("Envie PDF, Word (.docx), PowerPoint (.pptx), TXT, MD, CSV ou legenda (.vtt/.srt). Áudio e vídeo entram para transcrição na etapa da Assistente.");
+  if (!mime) bad(ext === "doc" || ext === "ppt" || ext === "xls" ? "Formato antigo do Office: abra o arquivo e salve como .docx / .pptx / .xlsx (ou PDF) antes de enviar." : "Envie PDF, Word (.docx), PowerPoint (.pptx), Excel (.xlsx), TXT, MD, CSV ou legenda (.vtt/.srt).");
   if (!ctx.rawFile?.size) bad("Arquivo vazio.");
   const stored = crypto.randomUUID() + "." + ext; fs.copyFileSync(ctx.rawFile.path, path.join(UPLOAD_DIR, stored));
   const f = run("insert into files(kind,ref_id,user_id,filename,mime,size,stored) values('kb',null,?,?,?,?,?)", ctx.user.id, filename, mime, ctx.rawFile.size, stored).lastInsertRowid;
@@ -164,6 +182,19 @@ route("POST", "/kb/upload", (ctx) => {
   pump();
   return get("select * from kb_docs where id=?", id);
 }, { raw: true, stream: true, max: 300e6 });
+/* informação escrita direto no painel (sem arquivo) */
+route("POST", "/kb/note", (ctx) => {
+  onlyHQ(ctx); if (!can(ctx.user, "university", 1)) throw new HttpError(403, "Sem permissão.");
+  const title = String(ctx.body.title || "").trim().slice(0, 160), text = String(ctx.body.text || "").trim().slice(0, 60000);
+  if (!title) bad("Dê um título (ex.: Horário da franqueadora)."); if (text.length < 10) bad("Escreva a informação.");
+  const id = ctx.body.id ? Number(ctx.body.id) : null;
+  if (id) { const d = get("select * from kb_docs where id=? and source='nota'", id); if (!d) throw new HttpError(404, "Informação não encontrada."); run("update kb_docs set title=?, error=null where id=?", title, id); }
+  const docId = id || run("insert into kb_docs(source,title,category,status,created_by) values('nota',?,?,'lendo',?)", title, String(ctx.body.category || "Informações da franqueadora").slice(0, 80), ctx.user.id).lastInsertRowid;
+  run("update kb_docs set note=? where id=?", text, docId);
+  saveChunks(get("select * from kb_docs where id=?", docId), chunk([{ ref: null, text: clean(text) }]));
+  log(ctx.user.id, null, "conhecimento", `Informação ${id ? "editada" : "escrita"} na Central: ${title}`);
+  return get("select * from kb_docs where id=?", docId);
+});
 route("PATCH", "/kb/:id", (ctx) => {
   onlyHQ(ctx); const d = get("select * from kb_docs where id=?", int(ctx.params.id)); if (!d) throw new HttpError(404, "Material não encontrado.");
   const b = ctx.body;
