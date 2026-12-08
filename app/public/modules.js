@@ -121,7 +121,7 @@ views.uni = async () => {
   const tabs = [["courses", "Meus cursos"], ...(isNet() && can("university", 2) ? [["manage", "Gerenciar"], ["report", "Relatório"]] : [])];
   const folders = [...new Set(courses.map(c => c.category || "Geral"))].sort((a, b) => a.localeCompare(b));
   $("#view").innerHTML = hd("Universidade Corporativa", isNet() ? "Treinamentos por pasta: vídeos, textos e arquivos, com prova e acompanhamento de conclusão." : "Seus treinamentos. Conclua as aulas e faça a prova quando houver.",
-    `${isNet() && can("university", 1) ? '<button class="btn p" id="newCourse">+ Novo curso</button>' : ""}`) +
+    `${isNet() && can("university", 1) ? '<button class="btn" id="impFolder">' + IC.folder + ' Importar pasta</button> <button class="btn p" id="newCourse">+ Novo curso</button>' : ""}`) +
     `<div class="tabs">${tabs.map(([k, n]) => `<button class="tab ${k === sub ? "on" : ""}" data-tab="${k}">${n}</button>`).join("")}</div><div id="uniBody"></div>`;
   $("#view").querySelectorAll("[data-tab]").forEach(b => b.onclick = () => { state.uniTab = b.dataset.tab; loadView(); });
   const body = $("#uniBody");
@@ -148,6 +148,7 @@ views.uni = async () => {
         <div class="tw"><table><tr><th>Curso</th><th>Aulas</th><th>Prova</th><th>Última aula vista</th><th>Visto em</th><th>Status</th></tr>${u.rows.filter(r => r.category === f.category).map(r => `<tr><td>${esc(r.course_title)}${r.mandatory ? ' <span class="pill brand">obrig.</span>' : ""}</td><td><div class="row small" style="gap:6px"><div class="bar" style="width:80px"><i class="${r.pct === 100 ? "ok" : ""}" style="width:${r.pct}%"></i></div>${r.done}/${r.lessons}</div></td><td class="small">${r.quiz ? (r.passed ? `<span class="pill ok">aprovado ${r.score}%</span>` : r.score != null ? `<span class="pill bad">reprovado ${r.score}%</span>` : '<span class="pill n">pendente</span>') : "—"}</td><td class="small">${esc(r.last_lesson || "—")}</td><td class="small num">${dt(r.last_at)}</td><td>${r.completed ? '<span class="pill ok">concluído</span>' : r.started ? '<span class="pill warn">em andamento</span>' : '<span class="pill n">não iniciou</span>'}</td></tr>`).join("")}</table></div></div>`).join("")); });
   }
   $("#newCourse") && ($("#newCourse").onclick = () => courseEditor(null, folders));
+  $("#impFolder") && ($("#impFolder").onclick = () => importFolderModal());
 };
 
 /* --- Visualização protegida: sem download para o franqueado, marca d'água em tudo --- */
@@ -306,3 +307,85 @@ async function mailCard() {
   const rt = $("#mailRetry"); if (rt) rt.onclick = async () => { await api("/settings/mail/retry", { method: "POST", body: {} }); toast("Reenvio agendado"); setTimeout(loadView, 1500); };
 }
 const _sec = views.sec; views.sec = async () => { await _sec(); await mailCard(); };
+
+/* ---------- Universidade: importar uma pasta inteira (um curso por subpasta) ---------- */
+const IMP_OK = /\.(pdf|mp4|webm|mov|mp3)$/i;
+const impClean = s => String(s).replace(/\s+/g, " ").replace(/\s*-\s*/g, " - ").replace(/\.+$/, "").trim();
+const impLessonTitle = n => impClean(n.replace(/\.[^.]+$/, "").replace(/_/g, " "));
+const impSortKey = n => n.replace(/\.[^.]+$/, "").replace(/^\s*\d+(\.\d+)?\s*[-.]?\s*/, "").toLowerCase();
+const impDefaultOn = (cat, course) => /^\d+(\.\d+)?\.?\s*manual/i.test(cat) && !/mat[eé]r?i?ais|modelo|contrato de franquia/i.test(course);
+function impGroup(files) {
+  const groups = new Map(), skipped = [];
+  for (const f of files) {
+    const parts = (f.webkitRelativePath || f.name).split("/"); if (parts.length > 1) parts.shift(); // tira a pasta escolhida
+    const name = parts.pop();
+    if (name.startsWith("~$") || name.startsWith(".")) continue;
+    if (!IMP_OK.test(name)) { skipped.push(parts.concat(name).join("/")); continue; }
+    if (f.size > MAX_VIDEO) { skipped.push(parts.concat(name).join("/") + " (maior que 2 GB)"); continue; }
+    const cat = impClean(parts[0] || "Geral"); const course = parts.length > 1 ? impClean(parts[1]) : cat;
+    const key = cat + "|" + course;
+    if (!groups.has(key)) groups.set(key, { cat, course, files: [] });
+    groups.get(key).files.push(f);
+  }
+  const list = [...groups.values()];
+  for (const g of list) g.files.sort((a, b) => impSortKey(a.name).localeCompare(impSortKey(b.name), "pt", { numeric: true }) || (/pdf$/i.test(a.name) ? -1 : 1));
+  list.sort((a, b) => (a.cat + a.course).localeCompare(b.cat + b.course, "pt", { numeric: true }));
+  return { list, skipped };
+}
+const gb = n => n >= 1073741824 ? (n / 1073741824).toFixed(1) + " GB" : Math.max(1, Math.round(n / 1048576)) + " MB";
+async function importFolderModal() {
+  const existing = await api("/courses?all=1");
+  const has = (cat, title) => existing.some(c => (c.category || "Geral") === cat && c.title === title);
+  const bg = openModal(`${IC.folder} Importar pasta para a Universidade`, `
+    <p class="small muted">Escolha a pasta com os manuais. Cada subpasta vira um curso (a pasta de cima vira a pasta da Universidade). Entram PDF, vídeo (MP4/MOV/WEBM) e áudio MP3; PowerPoint e Word precisam estar em PDF. Os franqueados só visualizam, com marca d'água.</p>
+    <label class="btn p" style="margin:6px 0">${IC.upl} Escolher pasta<input type="file" id="impDir" webkitdirectory directory multiple style="display:none"></label>
+    <div id="impBody"></div>`, '<button type="button" class="btn p" id="impGo" disabled>Importar selecionados</button>');
+  bg.querySelector(".modal").style.maxWidth = "980px";
+  let groups = [];
+  bg.querySelector("#impDir").onchange = (e) => {
+    const { list, skipped } = impGroup([...e.target.files]); groups = list;
+    const tot = list.reduce((s, g) => s + g.files.reduce((x, f) => x + f.size, 0), 0);
+    bg.querySelector("#impBody").innerHTML = !list.length ? '<div class="empty">Nenhum PDF ou vídeo encontrado nessa pasta.</div>' : `
+      <div class="row small" style="gap:10px;margin:8px 0;flex-wrap:wrap">
+        <span>Público: <select class="in" id="impAud" style="width:auto"><option value="all">Toda a rede</option><option value="franqueado">Só franqueados</option><option value="tecnico">Só técnicos</option><option value="franqueadora">Só franqueadora (rascunho)</option></select></span>
+        <label class="row" style="gap:4px"><input type="checkbox" id="impAll"> marcar todos</label>
+        <span class="muted" id="impTot">${list.length} curso(s) encontrados · ${gb(tot)}</span></div>
+      <div style="max-height:46vh;overflow:auto;border:1px solid var(--line);border-radius:10px">
+      <table class="fit"><thead><tr><th style="width:34px"></th><th>Pasta</th><th>Curso</th><th style="width:90px">Aulas</th><th style="width:80px">Tamanho</th><th style="width:170px">Situação</th></tr></thead><tbody>
+      ${list.map((g, i) => { const ex = has(g.cat, g.course); const sz = g.files.reduce((x, f) => x + f.size, 0); const nv = g.files.filter(f => !/pdf$/i.test(f.name)).length;
+        return `<tr data-g="${i}"><td><input type="checkbox" data-ck ${!ex && impDefaultOn(g.cat, g.course) ? "checked" : ""}></td><td title="${esc(g.cat)}"><span class="ell">${esc(g.cat)}</span></td>
+        <td title="${esc(g.files.map(f => f.name).join("\n"))}"><b class="ell">${esc(g.course)}</b></td><td>${g.files.length - nv} PDF${nv ? ` · ${nv} vídeo` : ""}</td><td>${gb(sz)}</td>
+        <td data-st class="small">${ex ? '<span class="pill n">já existe</span>' : '<span class="muted">—</span>'}</td></tr>`; }).join("")}
+      </tbody></table></div>
+      ${skipped.length ? `<details class="small" style="margin-top:8px"><summary class="muted">${skipped.length} arquivo(s) ignorados (Word, Excel, imagens, CorelDraw…)</summary><div class="muted" style="max-height:120px;overflow:auto">${skipped.map(esc).join("<br>")}</div></details>` : ""}
+      <p class="small muted" id="impMsg" style="margin-top:8px">Vídeos grandes demoram: deixe esta janela aberta até terminar. Depois o sistema aplica a marca d'água em segundo plano.</p>`;
+    const upd = () => { const sel = groups.filter((g, i) => bg.querySelector(`tr[data-g="${i}"] [data-ck]`)?.checked); bg.querySelector("#impGo").disabled = !sel.length;
+      const t = sel.reduce((s, g) => s + g.files.reduce((x, f) => x + f.size, 0), 0); const el = bg.querySelector("#impTot"); if (el) el.textContent = `${sel.length} de ${groups.length} curso(s) selecionados · ${gb(t)}`; };
+    bg.querySelectorAll("[data-ck]").forEach(c => c.onchange = upd);
+    const all = bg.querySelector("#impAll"); if (all) all.onchange = () => { bg.querySelectorAll("[data-ck]").forEach(c => c.checked = all.checked); upd(); };
+    upd();
+  };
+  bg.querySelector("#impGo").onclick = async () => {
+    const go = bg.querySelector("#impGo"), msg = bg.querySelector("#impMsg"), aud = bg.querySelector("#impAud").value;
+    const sel = groups.map((g, i) => ({ g, tr: bg.querySelector(`tr[data-g="${i}"]`) })).filter(x => x.tr.querySelector("[data-ck]").checked);
+    go.disabled = true; bg.querySelectorAll("[data-ck], #impAll, #impAud, #impDir").forEach(x => x.disabled = true); bg.querySelector("[data-x]").disabled = true;
+    const warn = e => { e.preventDefault(); e.returnValue = ""; }; window.addEventListener("beforeunload", warn);
+    let okC = 0, failF = 0;
+    for (const { g, tr } of sel) {
+      const st = tr.querySelector("[data-st]"); const lessons = [];
+      for (let k = 0; k < g.files.length; k++) {
+        const f = g.files[k]; st.innerHTML = `enviando ${k + 1}/${g.files.length} <b>0%</b>`; msg.textContent = `${g.course}: ${f.name}`;
+        const up = await uploadFile(f, "lesson", null, MAX_VIDEO, p => { const b = st.querySelector("b"); if (b) b.textContent = p + "%"; });
+        if (up) lessons.push({ title: impLessonTitle(f.name), kind: /pdf$/i.test(f.name) || /^audio/.test(up.mime) ? "pdf" : "video", content: "", file_id: up.id }); else failF++;
+      }
+      if (!lessons.length) { st.innerHTML = '<span class="pill bad">falhou</span>'; continue; }
+      try {
+        await api("/courses", { method: "POST", body: { title: g.course, category: g.cat, audience: aud, mandatory: false, pass_score: 70, lessons, questions: [], notify: false } });
+        st.innerHTML = `<span class="pill ok">criado · ${lessons.length} aula(s)</span>`; okC++;
+      } catch (e) { st.innerHTML = `<span class="pill bad">erro ao criar</span>`; }
+    }
+    window.removeEventListener("beforeunload", warn); bg.querySelector("[data-x]").disabled = false;
+    msg.textContent = `Pronto: ${okC} curso(s) criados${failF ? ` · ${failF} arquivo(s) falharam (rode de novo só com eles)` : ""}. A marca d'água dos vídeos continua em segundo plano.`;
+    toast(`${okC} curso(s) importados`); bg.querySelector("[data-x]").onclick = () => { bg.remove(); loadView(); };
+  };
+}
