@@ -28,6 +28,7 @@ export function initKb() {
   CREATE INDEX IF NOT EXISTS idx_kb_chunks_doc ON kb_chunks(doc_id);
   CREATE VIRTUAL TABLE IF NOT EXISTS kb_fts USING fts5(text, title, tokenize='unicode61 remove_diacritics 2');
   `);
+  setTimeout(() => { try { importSeed(); } catch (e) { console.error("kb seed", e.message); } }, 3000);
   const tick = () => { try { syncUniversity(); } catch (e) { console.error("kb sync", e.message); } };
   setTimeout(tick, 4000); setInterval(tick, 10 * 60e3); // aulas novas da Universidade entram sozinhas a cada 10 min
 }
@@ -120,6 +121,16 @@ async function processDoc(d) {
 }
 
 /* ---------- sincronizar com a Universidade (sem copiar arquivos) ---------- */
+/* textos preparados fora do sistema (OCR de PDFs escaneados, planilhas antigas) entram uma vez como "Escrito no painel" */
+function importSeed() {
+  const f = path.join(path.dirname(new URL(import.meta.url).pathname), "kb-seed.json"); if (!fs.existsSync(f)) return;
+  let list = []; try { list = JSON.parse(fs.readFileSync(f, "utf8")); } catch { return; }
+  for (const n of list) {
+    if (!n.title || !n.text || get("select 1 from kb_docs where source='nota' and title=?", n.title)) continue;
+    const id = run("insert into kb_docs(source,title,category,status,note) values('nota',?,?,'lendo',?)", n.title.slice(0, 160), (n.category || "Informações da franqueadora").slice(0, 80), n.text).lastInsertRowid;
+    saveChunks(get("select * from kb_docs where id=?", id), chunk([{ ref: null, text: clean(n.text) }]));
+  }
+}
 export function syncUniversity() {
   run("update kb_docs set status='pendente', error=null where source='universidade' and status='erro' and lesson_id<0 and error='Aula não existe mais.'"); // corrige os da Biblioteca lidos com a regra antiga
   const lessons = all(`select l.id, l.title, l.kind, l.file_id, l.content, c.title course_title, c.category, f.mime from lessons l join courses c on c.id=l.course_id
