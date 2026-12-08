@@ -34,6 +34,8 @@ export function initWhatsapp() {
   CREATE TABLE IF NOT EXISTS wa_blocked_notice (phone TEXT PRIMARY KEY, at TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS wa_groups (jid TEXT PRIMARY KEY, name TEXT, unit_id INTEGER, active INTEGER NOT NULL DEFAULT 0, intro_at TEXT, seen_at TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')));
   `);
+  try { db.exec("ALTER TABLE wa_escalations ADD COLUMN answered_name TEXT"); } catch {}
+  try { db.exec("ALTER TABLE wa_escalations ADD COLUMN via TEXT"); } catch {}
   setInterval(() => { askRatings().catch(e => console.error("wa rating", e.message)); }, 60e3);
 }
 
@@ -190,11 +192,9 @@ export async function handleIncoming(phone, text, kind, pushName) {
    GRUPOS: a assistente responde primeiro as dúvidas dos franqueados no grupo da unidade.
    Mensagens da equipe da franqueadora são ignoradas (e fecham a dúvida aberta do grupo).
    ===================================================================== */
-const GROUP_INTRO = `Olá, pessoal! Sou a *Assistente Detecta*.
-A partir de agora eu respondo aqui no grupo as dúvidas sobre manuais, produtos, procedimentos, modelos e sistema, sempre com base no material oficial da rede. Pode perguntar por texto ou áudio.
-Quando eu não souber, chamo a equipe da franqueadora, que responde aqui mesmo.
+const GROUP_INTRO = `Olá, pessoal! Sou a *Assistente da Detecta Franqueadora*. A partir de agora eu respondo aqui no grupo as dúvidas sobre manuais, produtos, procedimentos, modelos e sistema, sempre com base no material oficial da rede. Pode perguntar por texto ou áudio. Quando eu não souber, chamo a equipe da franqueadora, que responde aqui mesmo.
 
-⚠️ Emergência (acidente, intoxicação, exposição a produto): ligue *0800 722 6001* ou *SAMU 192*.`;
+🧪 Estamos em *período de teste*. Se alguma resposta não ficar boa, avise aqui para a gente ajustar.`;
 const hqExtra = () => { const r = get("select value from settings where key='wa_hq_numbers'"); return String(r?.value || "").split(/[\n,;]+/).map(digits).filter(x => x.length >= 10); };
 function isHQ(phone) {
   if (!phone) return false;
@@ -219,17 +219,65 @@ export function handleGroup(gjid, phone, text, kind, pushName, quoted) {
   run("update wa_groups set seen_at=datetime('now') where jid=?", gjid);
   if (!g.active || !g.unit_id) return;
   phone = digits(phone); const t = (text || "").trim();
-  if (isHQ(phone)) { // a equipe respondeu no grupo
-    const conv = get("select * from wa_conversations where phone=? and status='aberta' order by id desc limit 1", gjid);
-    if (conv && t) saveMsg(conv, "out", `[Equipe · ${pushName || phone}] ${t}`, "equipe");
-    if (t.length >= 3) { const e = get("select * from wa_escalations where phone=? and status='aberta' order by id desc limit 1", gjid);
-      if (e) run("update wa_escalations set status='respondida', answer=?, answered_at=datetime('now') where id=?", `Respondido no grupo por ${pushName || phone}: ${t.slice(0, 1500)}`, e.id); }
-    return;
-  }
+  if (isHQ(phone)) { learnFromTeam(g, phone, t, pushName, quoted); return; }
   const k = gjid + "|" + phone; const p = pending.get(k) || { texts: [], kind: "text" };
   if (t) p.texts.push(t); if (kind === "audio") p.kind = "audio"; p.quoted = quoted; p.pushName = pushName;
   clearTimeout(p.timer); p.timer = setTimeout(() => { pending.delete(k); groupQuestion(g, phone, p.texts.join("\n"), p.kind, p.pushName, p.quoted).catch(e => console.error("wa group", e)); }, 12000);
   pending.set(k, p);
+}
+/* ---------- aprender com as respostas da equipe no grupo ----------
+   1) havia dúvida aberta do grupo  -> vira resposta + FAQ
+   2) a equipe respondeu "em cima" (citando) a mensagem de um franqueado -> pergunta citada + resposta viram FAQ
+   3) mensagens seguidas da mesma pessoa da equipe (até 10 min) completam a mesma resposta
+   Jurídico e emergência nunca entram no FAQ automaticamente. Tudo pode ser removido do FAQ no painel. */
+const NO_FAQ = ["juridico", "emergencia"];
+function saveFaq(question, answer, userId = null) {
+  const docId = run("insert into kb_docs(source,title,category,status,created_by) values('faq',?,?,'pronto',?)", question.slice(0, 150), "FAQ da Rede", userId).lastInsertRowid;
+  writeFaq(docId, question, answer); return docId;
+}
+function writeFaq(docId, question, answer) {
+  const txt = `Pergunta: ${question}\nResposta aprovada pela franqueadora: ${answer}`;
+  run("delete from kb_fts where rowid in (select id from kb_chunks where doc_id=?)", docId); run("delete from kb_chunks where doc_id=?", docId);
+  const ch = run("insert into kb_chunks(doc_id,ord,ref,text) values(?,0,null,?)", docId, txt).lastInsertRowid;
+  run("insert into kb_fts(rowid,text,title) values(?,?,?)", ch, txt, question.slice(0, 150));
+  run("update kb_docs set chars=?, chunks=1, updated_at=datetime('now') where id=?", txt.length, docId);
+}
+function dropFaq(docId) {
+  if (!docId) return;
+  run("delete from kb_fts where rowid in (select id from kb_chunks where doc_id=?)", docId); run("delete from kb_chunks where doc_id=?", docId); run("delete from kb_docs where id=? and source='faq'", docId);
+}
+const teamName = (phone, pushName) => all("select name, whatsapp from ia_contacts").find(c => same(c.whatsapp, phone))?.name || pushName || phone;
+function learnFromTeam(g, phone, t, pushName, quoted) {
+  const conv = get("select * from wa_conversations where phone=? and status='aberta' order by id desc limit 1", g.jid);
+  if (conv && t) saveMsg(conv, "out", `[Equipe · ${pushName || phone}] ${t}`, "equipe");
+  if (!t || t.length < 3 || ACK.test(t)) return;
+  const who = teamName(phone, pushName);
+  // 3) continuação da mesma resposta
+  const recent = get("select * from wa_escalations where phone=? and via='grupo' and answered_name=? and answered_at>datetime('now','-10 minutes') order by answered_at desc limit 1", g.jid, who);
+  const quotedFromFranchisee = quoted?.qText && quoted.qText.trim().length >= 8 && !isHQ(quoted.qPhone);
+  if (recent && !quotedFromFranchisee) {
+    const ans = (recent.answer + "\n" + t).slice(0, 4000);
+    run("update wa_escalations set answer=?, answered_at=datetime('now') where id=?", ans, recent.id);
+    if (recent.faq_doc_id) writeFaq(recent.faq_doc_id, recent.question, ans);
+    return;
+  }
+  // 1) dúvida aberta do grupo (das últimas 24 h) — ou a citada, se bater
+  let e = get("select * from wa_escalations where phone=? and status='aberta' and created_at>datetime('now','-24 hours') order by id desc limit 1", g.jid);
+  if (quotedFromFranchisee && e && !e.question.includes(quoted.qText.trim().slice(0, 40))) e = null; // citou outra mensagem
+  if (e) {
+    const faq = NO_FAQ.includes(e.topic) ? null : saveFaq(e.question, t);
+    run("update wa_escalations set status='respondida', answer=?, answered_name=?, via='grupo', answered_at=datetime('now'), faq_doc_id=? where id=?", t.slice(0, 4000), who, faq, e.id);
+    log(null, g.unit_id, "assistente", `Dúvida #${e.id} respondida no grupo por ${who}${faq ? " e aprendida (FAQ)" : ""}`);
+    return;
+  }
+  // 2) respondeu citando a pergunta de um franqueado (sem passar pela assistente)
+  if (quotedFromFranchisee) {
+    const q = quoted.qText.trim().slice(0, 2000); const topic = topicOf(q);
+    const faq = NO_FAQ.includes(topic) ? null : saveFaq(q, t);
+    const id = run("insert into wa_escalations(conv_id,unit_id,phone,contact_name,question,topic,reason,status,answer,answered_name,via,answered_at,faq_doc_id) values(?,?,?,?,?,?,?,'respondida',?,?,'grupo',datetime('now'),?)",
+      conv?.id || null, g.unit_id, g.jid, `grupo ${g.name || ""}`.trim(), q, topic, "respondido direto no grupo pela equipe", t.slice(0, 4000), who, faq).lastInsertRowid;
+    log(null, g.unit_id, "assistente", `Resposta da equipe no grupo aprendida (#${id})`);
+  }
 }
 async function groupQuestion(g, phone, t, kind, pushName, quoted) {
   const unit = get("select id, name from units where id=?", g.unit_id); if (!unit) return;
@@ -307,7 +355,13 @@ route("POST", "/wa/webhook", async (ctx) => {
       text = await groqTranscribe(media.base64, (m.audioMessage.mimetype || "audio/ogg").split(";")[0]); }
     catch (e) { console.error("wa audio", e.message); text = ""; }
   }
-  if (isGroup) { if (part) handleGroup(jid, part.split("@")[0], text, kind, d.pushName, { id: d.key.id, remoteJid: jid, participant: d.key.participant, text }); return { ok: true }; }
+  if (isGroup) {
+    const ci = m.extendedTextMessage?.contextInfo || m.imageMessage?.contextInfo || m.audioMessage?.contextInfo || {};
+    const qm = ci.quotedMessage || {}; const qText = qm.conversation || qm.extendedTextMessage?.text || qm.imageMessage?.caption || "";
+    let qPart = String(ci.participant || ""); if (qPart.endsWith("@lid")) qPart = String(ci.participantAlt || "");
+    if (part) handleGroup(jid, part.split("@")[0], text, kind, d.pushName, { id: d.key.id, remoteJid: jid, participant: d.key.participant, text, qText, qPhone: qPart.split("@")[0] });
+    return { ok: true };
+  }
   handleIncoming(jid.split("@")[0], text, kind, d.pushName).catch(e => console.error("wa handle", e));
   return { ok: true };
 }, { auth: false });
@@ -344,7 +398,7 @@ route("GET", "/wa/conversations", (ctx) => {
 route("GET", "/wa/conversations/:id", (ctx) => { onlyHQ(ctx); return all("select * from wa_messages where conv_id=? order by id", ctx.params.id).map(m => ({ ...m, sources: m.sources ? JSON.parse(m.sources) : null })); });
 route("GET", "/wa/queue", (ctx) => {
   onlyHQ(ctx);
-  return all(`select e.*, un.name unit_name, u.name answered_by_name from wa_escalations e left join units un on un.id=e.unit_id left join users u on u.id=e.answered_by
+  return all(`select e.*, un.name unit_name, coalesce(u.name, e.answered_name) answered_by_name from wa_escalations e left join units un on un.id=e.unit_id left join users u on u.id=e.answered_by
     order by (e.status='aberta') desc, e.created_at desc limit 300`);
 });
 route("POST", "/wa/queue/:id/answer", async (ctx) => {
@@ -355,15 +409,17 @@ route("POST", "/wa/queue/:id/answer", async (ctx) => {
   const text = `*Resposta da franqueadora* sobre a sua dúvida:\n"${e.question.slice(0, 300)}"\n\n${ans}\n\n— ${ctx.user.name}`;
   if (conv) saveMsg(conv, "out", text);
   let sent = true; try { await sendText(e.phone, text); } catch (er) { sent = false; console.error("wa answer", er.message); }
-  if (ctx.body.faq) { // vira material aprovado da Central (FAQ da Rede) e passa a responder sozinho
-    const { lastInsertRowid: docId } = run("insert into kb_docs(source,title,category,status,created_by) values('faq',?,?,'pronto',?)", e.question.slice(0, 150), "FAQ da Rede", ctx.user.id);
-    const txt = `Pergunta: ${e.question}\nResposta aprovada pela franqueadora: ${ans}`;
-    const ch = run("insert into kb_chunks(doc_id,ord,ref,text) values(?,0,null,?)", docId, txt).lastInsertRowid;
-    run("insert into kb_fts(rowid,text,title) values(?,?,?)", ch, txt, e.question.slice(0, 150));
-    run("update kb_docs set chars=?, chunks=1 where id=?", txt.length, docId); run("update wa_escalations set faq_doc_id=? where id=?", docId, e.id);
-  }
+  if (ctx.body.faq) { const docId = saveFaq(e.question, ans, ctx.user.id); run("update wa_escalations set faq_doc_id=? where id=?", docId, e.id); } // vira FAQ da Rede: a IA passa a responder sozinha
   log(ctx.user.id, e.unit_id, "assistente", `Dúvida #${e.id} respondida${ctx.body.faq ? " e salva no FAQ da Rede" : ""}`);
   return { ok: true, sent };
+});
+route("POST", "/wa/queue/:id/faq", (ctx) => { // incluir / tirar do FAQ (o que a assistente aprendeu)
+  onlyHQ(ctx, true); const e = get("select * from wa_escalations where id=?", ctx.params.id); if (!e) throw new HttpError(404, "Não encontrado.");
+  if (ctx.body.on) { if (!e.answer) bad("Esta dúvida ainda não tem resposta."); if (!e.faq_doc_id) run("update wa_escalations set faq_doc_id=? where id=?", saveFaq(e.question, e.answer.replace(/^Respondido no grupo por [^:]+: /, ""), ctx.user.id), e.id); }
+  else { dropFaq(e.faq_doc_id); run("update wa_escalations set faq_doc_id=null where id=?", e.id); }
+  if (ctx.body.question || ctx.body.answer) { const q = String(ctx.body.question || e.question).slice(0, 2000), a = String(ctx.body.answer || e.answer).slice(0, 4000);
+    run("update wa_escalations set question=?, answer=? where id=?", q, a, e.id); const x = get("select faq_doc_id from wa_escalations where id=?", e.id); if (x.faq_doc_id) writeFaq(x.faq_doc_id, q, a); }
+  return { ok: true };
 });
 route("GET", "/wa/stats", (ctx) => {
   onlyHQ(ctx); const since = "datetime('now','-30 days')";
