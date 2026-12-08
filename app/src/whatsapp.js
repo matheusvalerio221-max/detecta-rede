@@ -32,6 +32,7 @@ export function initWhatsapp() {
     status TEXT NOT NULL DEFAULT 'aberta', answer TEXT, answered_by INTEGER, created_at TEXT NOT NULL DEFAULT (datetime('now')), due_at TEXT, answered_at TEXT, faq_doc_id INTEGER);
   CREATE TABLE IF NOT EXISTS wa_terms (phone TEXT PRIMARY KEY, accepted_at TEXT NOT NULL DEFAULT (datetime('now')));
   CREATE TABLE IF NOT EXISTS wa_blocked_notice (phone TEXT PRIMARY KEY, at TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS wa_groups (jid TEXT PRIMARY KEY, name TEXT, unit_id INTEGER, active INTEGER NOT NULL DEFAULT 0, intro_at TEXT, seen_at TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')));
   `);
   setInterval(() => { askRatings().catch(e => console.error("wa rating", e.message)); }, 60e3);
 }
@@ -44,10 +45,15 @@ async function evo(path, method = "GET", body) {
   if (!r.ok) { const e = new Error(j?.response?.message?.toString?.() || j?.message || `Evolution ${r.status}`); e.status = r.status; e.body = j; throw e; }
   return j;
 }
-export async function sendText(number, text) {
-  const n = digits(number); const num = n.length <= 11 ? "55" + n : n;
-  return evo(`/message/sendText/${INSTANCE}`, "POST", { number: num, text, delay: 900 });
+export async function sendText(number, text, quoted) {
+  const isGroup = String(number).includes("@g.us");
+  const n = digits(number); const num = isGroup ? String(number) : (n.length <= 11 ? "55" + n : n);
+  const body = { number: num, text, delay: 900 };
+  if (quoted?.id) body.quoted = { key: { id: quoted.id, remoteJid: quoted.remoteJid, fromMe: false, participant: quoted.participant }, message: { conversation: quoted.text || "" } };
+  return evo(`/message/sendText/${INSTANCE}`, "POST", body);
 }
+const EVO_SETTINGS = { rejectCall: false, msgCall: "", groupsIgnore: false, alwaysOnline: false, readMessages: true, readStatus: false, syncFullHistory: false };
+const applySettings = () => evo(`/settings/set/${INSTANCE}`, "POST", EVO_SETTINGS).catch(e => console.error("wa settings", e.message));
 async function state() { try { const j = await evo(`/instance/connectionState/${INSTANCE}`); return j?.instance?.state || j?.state || "close"; } catch (e) { return e.status === 404 ? "none" : "error:" + e.message; } }
 
 /* ---------- Groq ---------- */
@@ -180,10 +186,103 @@ export async function handleIncoming(phone, text, kind, pushName) {
   if (topic === "comercial" && /pre[çc]o|valor|desconto/i.test(t)) ans += "\n\n_Valores são referência e podem mudar conforme a análise do local._";
   return reply(conv, phone, ans, hits.slice(0, 3).map(h => ({ doc_id: h.doc_id, title: h.title, ref: h.ref })));
 }
+/* =====================================================================
+   GRUPOS: a assistente responde primeiro as dúvidas dos franqueados no grupo da unidade.
+   Mensagens da equipe da franqueadora são ignoradas (e fecham a dúvida aberta do grupo).
+   ===================================================================== */
+const GROUP_INTRO = `Olá, pessoal! Sou a *Assistente Detecta*.
+A partir de agora eu respondo aqui no grupo as dúvidas sobre manuais, produtos, procedimentos, modelos e sistema, sempre com base no material oficial da rede. Pode perguntar por texto ou áudio.
+Quando eu não souber, chamo a equipe da franqueadora, que responde aqui mesmo.
+
+⚠️ Emergência (acidente, intoxicação, exposição a produto): ligue *0800 722 6001* ou *SAMU 192*.`;
+const hqExtra = () => { const r = get("select value from settings where key='wa_hq_numbers'"); return String(r?.value || "").split(/[\n,;]+/).map(digits).filter(x => x.length >= 10); };
+function isHQ(phone) {
+  if (!phone) return false;
+  if (all("select whatsapp from ia_contacts").some(c => same(c.whatsapp, phone))) return true;
+  return hqExtra().some(n => same(n, phone));
+}
+const ACK = /^(ok+|okay|blz|beleza|show|top|valeu|vlw|obrigad[oa]s?|obg|bom dia|boa tarde|boa noite|oi+|ol[aá]|kkk+|rs+|haha+|sim|n[aã]o|certo|perfeito|combinado|👍|🙏|👏)[!. ]*$/i;
+const ASKS = /\?|^(como|qual|quais|quando|onde|quanto|quantos|quantas|por ?que|o que|pode|posso|podemos|devo|deve|tem como|existe|algu[eé]m sabe|algu[eé]m tem|d[uú]vida|me ajuda|ajuda)\b/i;
+async function isQuestion(t) {
+  if (!t || t.length < 8 || ACK.test(t.trim())) return false;
+  if (ASKS.test(t.trim())) return true;
+  try {
+    const a = await groqChat([{ role: "system", content: "Você classifica mensagens de um grupo de WhatsApp de uma franquia de controle de pragas. Responda só SIM ou NAO." },
+      { role: "user", content: `Esta mensagem é uma dúvida ou pedido de orientação que espera uma resposta (sobre técnica, produto, procedimento, comercial, sistema ou regra da rede)?\n\n"${t.slice(0, 600)}"` }], 3);
+    return /^s/i.test(a.trim());
+  } catch { return false; } // na dúvida, fica quieta
+}
+const pending = new Map(); // junta mensagens seguidas da mesma pessoa (12 s) antes de responder
+export function handleGroup(gjid, phone, text, kind, pushName, quoted) {
+  const g = get("select * from wa_groups where jid=?", gjid);
+  if (!g) { run("insert or ignore into wa_groups(jid, seen_at) values(?, datetime('now'))", gjid); return; }
+  run("update wa_groups set seen_at=datetime('now') where jid=?", gjid);
+  if (!g.active || !g.unit_id) return;
+  phone = digits(phone); const t = (text || "").trim();
+  if (isHQ(phone)) { // a equipe respondeu no grupo
+    const conv = get("select * from wa_conversations where phone=? and status='aberta' order by id desc limit 1", gjid);
+    if (conv && t) saveMsg(conv, "out", `[Equipe · ${pushName || phone}] ${t}`, "equipe");
+    if (t.length >= 3) { const e = get("select * from wa_escalations where phone=? and status='aberta' order by id desc limit 1", gjid);
+      if (e) run("update wa_escalations set status='respondida', answer=?, answered_at=datetime('now') where id=?", `Respondido no grupo por ${pushName || phone}: ${t.slice(0, 1500)}`, e.id); }
+    return;
+  }
+  const k = gjid + "|" + phone; const p = pending.get(k) || { texts: [], kind: "text" };
+  if (t) p.texts.push(t); if (kind === "audio") p.kind = "audio"; p.quoted = quoted; p.pushName = pushName;
+  clearTimeout(p.timer); p.timer = setTimeout(() => { pending.delete(k); groupQuestion(g, phone, p.texts.join("\n"), p.kind, p.pushName, p.quoted).catch(e => console.error("wa group", e)); }, 12000);
+  pending.set(k, p);
+}
+async function groupQuestion(g, phone, t, kind, pushName, quoted) {
+  const unit = get("select id, name from units where id=?", g.unit_id); if (!unit) return;
+  const name = (allowedNumbers().find(a => same(a.digits, phone))?.name) || pushName || phone;
+  const who = { unit_id: unit.id, unit_name: unit.name, name: `${name} (grupo ${g.name || unit.name})` };
+  const conv = convFor(g.jid, who);
+  saveMsg(conv, "in", `[${name}] ${t}`, kind);
+  if (!(await isQuestion(t))) return;
+  const first = String(name).split(" ")[0];
+  const say = async (text, sources) => { saveMsg(conv, "out", text, "text", sources); try { await sendText(g.jid, text, quoted); } catch (e) { console.error("wa group send", e.message); } };
+  const rule = RULES.find(r => r.re.test(t)); const topic = topicOf(t);
+  if (rule?.emergency) { await escalate(conv, who, g.jid, t, "emergencia", "emergência (grupo)"); return say(EMERG); }
+  if (wantsHuman(t) || topic === "juridico" || topic === "emergencia") { await escalate(conv, who, g.jid, t, topic, "assunto da franqueadora (grupo)"); return say(`${first}, esse assunto é com a equipe da franqueadora. Já chamei e a resposta vem aqui no grupo em até 4 horas úteis.`); }
+  const hits = searchKb(t, 6);
+  if (!hits.length) { run("update wa_conversations set not_found=not_found+1 where id=?", conv.id); await escalate(conv, who, g.jid, t, topic, "não encontrado no material (grupo)"); return say(`${first}, não encontrei isso nos manuais da rede. Já chamei a equipe da franqueadora, que responde aqui no grupo em até 4 horas úteis.`); }
+  const ctx = hits.map((h, i) => `[${i + 1}] ${h.title}${h.ref ? " (" + h.ref + ")" : ""}:\n${h.text}`).join("\n\n");
+  let ans;
+  try { ans = await groqChat([{ role: "system", content: SYSTEM(unit.name) + `\n9. Você está num GRUPO de WhatsApp. Comece chamando a pessoa pelo primeiro nome (${first}).` }, { role: "user", content: `TRECHOS DOS MATERIAIS:\n${ctx}\n\nPERGUNTA DE ${first.toUpperCase()}:\n${t}` }]); }
+  catch (e) { console.error("groq", e.message); await escalate(conv, who, g.jid, t, topic, "falha na IA (grupo)"); return say(`${first}, tive um problema para consultar os manuais agora. Já chamei a equipe da franqueadora.`); }
+  if (!ans || /\[ENCAMINHAR\]/i.test(ans)) { run("update wa_conversations set not_found=not_found+1 where id=?", conv.id); await escalate(conv, who, g.jid, t, topic, "material não responde (grupo)"); return say(`${first}, os manuais não respondem isso com segurança. Já chamei a equipe da franqueadora, que responde aqui no grupo em até 4 horas úteis.`); }
+  if (topic === "comercial" && /pre[çc]o|valor|desconto/i.test(t)) ans += "\n\n_Valores são referência e podem mudar conforme a análise do local._";
+  return say(ans, hits.slice(0, 3).map(h => ({ doc_id: h.doc_id, title: h.title, ref: h.ref })));
+}
+route("GET", "/wa/groups", async (ctx) => {
+  onlyHQ(ctx); let fetched = false, error = null;
+  if (EVO_KEY) try {
+    const list = await evo(`/group/fetchAllGroups/${INSTANCE}?getParticipants=false`);
+    for (const x of (Array.isArray(list) ? list : [])) if (x.id) run("insert into wa_groups(jid,name) values(?,?) on conflict(jid) do update set name=excluded.name", x.id, x.subject || null);
+    fetched = true;
+  } catch (e) { error = e.message; }
+  return { fetched, error, groups: all("select g.*, un.name unit_name from wa_groups g left join units un on un.id=g.unit_id order by g.active desc, g.name"),
+    units: all("select id, name from units where status<>'inativa' order by name"), hq_numbers: get("select value from settings where key='wa_hq_numbers'")?.value || "" };
+});
+route("PUT", "/wa/groups/:jid", async (ctx) => {
+  onlyHQ(ctx, true); const jid = decodeURIComponent(ctx.params.jid); const g = get("select * from wa_groups where jid=?", jid); if (!g) throw new HttpError(404, "Grupo não encontrado.");
+  const unit_id = ctx.body.unit_id === undefined ? g.unit_id : (Number(ctx.body.unit_id) || null);
+  const active = ctx.body.active === undefined ? g.active : (ctx.body.active ? 1 : 0);
+  if (active && !unit_id) bad("Escolha a unidade do grupo antes de ativar.");
+  run("update wa_groups set unit_id=?, active=? where jid=?", unit_id, active, jid);
+  let intro = false;
+  if (active && !g.active) { await applySettings(); if (ctx.body.intro && !g.intro_at) { try { await sendText(jid, GROUP_INTRO); run("update wa_groups set intro_at=datetime('now') where jid=?", jid); intro = true; } catch (e) { console.error("wa intro", e.message); } } }
+  log(ctx.user.id, unit_id, "assistente", `Grupo "${g.name || jid}" ${active ? "ativado" : "desativado"} na assistente`);
+  return { ok: true, intro };
+});
+route("PUT", "/wa/hq-numbers", (ctx) => {
+  onlyHQ(ctx, true); const v = String(ctx.body.numbers || "").slice(0, 4000);
+  run("insert into settings(key,value) values('wa_hq_numbers',?) on conflict(key) do update set value=excluded.value", v); return { ok: true };
+});
+
 async function askRatings() { // 10 min sem mensagem depois da resposta da assistente -> pesquisa 1-2-3
   for (const c of all(`select c.* from wa_conversations c where c.status='aberta' and c.rating is null and c.awaiting is null and c.last_at<datetime('now','-10 minutes') and c.last_at>datetime('now','-3 hours')
     and (select dir from wa_messages m where m.conv_id=c.id order by id desc limit 1)='out' and (select count(*) from wa_messages m where m.conv_id=c.id and m.dir='in')>0
-    and exists(select 1 from wa_terms t where t.phone=c.phone)`)) {
+    and c.phone not like '%@g.us' and exists(select 1 from wa_terms t where t.phone=c.phone)`)) {
     run("update wa_conversations set awaiting='rating' where id=?", c.id); await reply(c, c.phone, PESQUISA);
   }
 }
@@ -197,7 +296,10 @@ route("POST", "/wa/webhook", async (ctx) => {
   // v2.3: contatos podem vir como @lid; o número real vem em remoteJidAlt / senderPn
   let jid = String(d.key.remoteJid || "");
   if (jid.endsWith("@lid")) jid = String(d.key.remoteJidAlt || d.key.senderPn || d.senderPn || "");
-  if (!jid.endsWith("@s.whatsapp.net")) return { ok: true }; // ignora grupos, status e contatos sem número
+  const isGroup = jid.endsWith("@g.us");
+  let part = "";
+  if (isGroup) { part = String(d.key.participant || d.participant || ""); if (part.endsWith("@lid")) part = String(d.key.participantAlt || d.key.participantPn || d.participantPn || ""); }
+  else if (!jid.endsWith("@s.whatsapp.net")) return { ok: true }; // ignora status e contatos sem número
   const m = d.message || {}; let text = m.conversation || m.extendedTextMessage?.text || m.imageMessage?.caption || ""; let kind = "text";
   if (m.audioMessage) {
     kind = "audio";
@@ -205,6 +307,7 @@ route("POST", "/wa/webhook", async (ctx) => {
       text = await groqTranscribe(media.base64, (m.audioMessage.mimetype || "audio/ogg").split(";")[0]); }
     catch (e) { console.error("wa audio", e.message); text = ""; }
   }
+  if (isGroup) { if (part) handleGroup(jid, part.split("@")[0], text, kind, d.pushName, { id: d.key.id, remoteJid: jid, participant: d.key.participant, text }); return { ok: true }; }
   handleIncoming(jid.split("@")[0], text, kind, d.pushName).catch(e => console.error("wa handle", e));
   return { ok: true };
 }, { auth: false });
@@ -219,8 +322,8 @@ route("POST", "/wa/connect", async (ctx) => {
   onlyHQ(ctx, true);
   const st = await state();
   const hook = { enabled: true, url: `${APP_URL}/api/wa/webhook?token=${HOOK_TOKEN}`, byEvents: false, base64: false, events: ["MESSAGES_UPSERT", "CONNECTION_UPDATE"] };
-  if (st === "none") await evo("/instance/create", "POST", { instanceName: INSTANCE, integration: "WHATSAPP-BAILEYS", qrcode: true, groupsIgnore: true, alwaysOnline: false, readMessages: true, webhook: hook });
-  else await evo(`/webhook/set/${INSTANCE}`, "POST", { webhook: hook }).catch(e => console.error("wa webhook", e.message));
+  if (st === "none") await evo("/instance/create", "POST", { instanceName: INSTANCE, integration: "WHATSAPP-BAILEYS", qrcode: true, groupsIgnore: false, alwaysOnline: false, readMessages: true, webhook: hook });
+  else { await evo(`/webhook/set/${INSTANCE}`, "POST", { webhook: hook }).catch(e => console.error("wa webhook", e.message)); await applySettings(); }
   if (st === "open") return { state: "open" };
   const q = await evo(`/instance/connect/${INSTANCE}`);
   return { state: "qr", qr: q.base64 || null, code: q.pairingCode || null };

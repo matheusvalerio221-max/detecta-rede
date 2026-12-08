@@ -336,6 +336,33 @@ function cfgModal(cfg) {
    ===================================================================== */
 
 const IA_VIEWS = {
+  groups: async (el) => {
+    el.innerHTML = '<div class="card"><div class="empty">Buscando os grupos do WhatsApp da assistente…</div></div>';
+    const r = await api("/wa/groups");
+    const unitSel = (g) => `<select class="in" data-unit style="min-width:0"><option value="">— escolha a unidade —</option>${r.units.map(u => `<option value="${u.id}" ${u.id === g.unit_id ? "selected" : ""}>${esc(u.name)}</option>`).join("")}</select>`;
+    el.innerHTML = `<div class="card"><h3>Grupos das franquias <span class="sub"><button class="btn s" id="gRef">Atualizar lista</button></span></h3>
+      <p class="small muted" style="margin:-4px 0 10px">Adicione o número da assistente em cada grupo pelo celular. Depois escolha aqui a unidade do grupo e ative. Nos grupos ativos ela <b>responde primeiro</b> as dúvidas dos franqueados (texto ou áudio). Mensagens da equipe da franqueadora são ignoradas, e quando alguém da equipe responde no grupo a dúvida sai da fila sozinha. "Bom dia", "ok" e conversa que não é dúvida ela não responde.</p>
+      ${r.error && !r.fetched ? `<div class="err small" style="margin-bottom:8px">Não consegui buscar os grupos agora (${esc(r.error)}). O WhatsApp da assistente precisa estar conectado.</div>` : ""}
+      ${r.groups.length ? `<div class="tw"><table class="fit"><colgroup><col style="width:36%"><col style="width:30%"><col style="width:16%"><col style="width:18%"></colgroup><tr><th>Grupo</th><th>Unidade</th><th>Assistente</th><th>Último movimento</th></tr>
+        ${r.groups.map(g => `<tr data-g="${esc(g.jid)}"><td><b class="ell">${esc(g.name || "Grupo sem nome")}</b>${g.intro_at ? '<span class="small muted ell">apresentação enviada</span>' : ""}</td><td>${unitSel(g)}</td>
+          <td><label class="sw2"><input type="checkbox" data-on ${g.active ? "checked" : ""}><span></span></label> <span class="small ${g.active ? "" : "muted"}">${g.active ? "respondendo" : "desligada"}</span></td><td class="small muted">${g.seen_at ? dt(g.seen_at) : "—"}</td></tr>`).join("")}</table></div>`
+        : `<div class="empty">${IC.wa}<p>Nenhum grupo ainda. Adicione o número da assistente nos grupos das franquias pelo celular e clique em "Atualizar lista".</p></div>`}</div>
+      <div class="card" style="margin-top:16px"><h3>Números da equipe da franqueadora</h3>
+        <p class="small muted" style="margin:-4px 0 10px">A assistente nunca responde estes números nos grupos. Quem está em "Quem recebe as dúvidas" (aba Configuração) já entra automaticamente. Coloque aqui os outros da equipe, um por linha.</p>
+        <textarea class="in" id="hqNums" rows="4" placeholder="(19) 99999-9999">${esc(r.hq_numbers)}</textarea>
+        <div class="row" style="justify-content:flex-end;margin-top:8px"><button class="btn p" id="hqSave">${IC.check} Salvar números</button></div></div>`;
+    el.querySelector("#gRef").onclick = () => loadView();
+    el.querySelector("#hqSave").onclick = async () => { await api("/wa/hq-numbers", { method: "PUT", body: { numbers: el.querySelector("#hqNums").value } }); toast("Números da equipe salvos"); };
+    el.querySelectorAll("tr[data-g]").forEach(tr => { const jid = tr.dataset.g; const g = r.groups.find(x => x.jid === jid);
+      tr.querySelector("[data-unit]").onchange = async e => { await api(`/wa/groups/${encodeURIComponent(jid)}`, { method: "PUT", body: { unit_id: e.target.value || null } }); toast("Unidade do grupo salva"); };
+      tr.querySelector("[data-on]").onchange = async e => {
+        const on = e.target.checked; let intro = false;
+        if (on) { if (!tr.querySelector("[data-unit]").value) { e.target.checked = false; return toast("Escolha a unidade do grupo antes de ativar."); }
+          intro = !g.intro_at && confirm("Enviar uma mensagem de apresentação da assistente no grupo agora?"); }
+        try { const x = await api(`/wa/groups/${encodeURIComponent(jid)}`, { method: "PUT", body: { active: on, unit_id: tr.querySelector("[data-unit]").value || null, intro } }); toast(on ? (x.intro ? "Ativada e apresentação enviada" : "Assistente ativada no grupo") : "Assistente desligada no grupo"); loadView(); }
+        catch { e.target.checked = !on; } };
+    });
+  },
   queue: async (el) => {
     const q = await api("/wa/queue"); const open = q.filter(x => x.status === "aberta");
     el.innerHTML = q.length ? `<div class="qlist">${q.map(x => { const late = x.status === "aberta" && x.due_at && P(x.due_at) < new Date();
@@ -406,7 +433,7 @@ views.kb = async () => {
       openModal(esc(d.title), `<p class="small muted">${ch.length} trechos lidos. É isso que a assistente consegue consultar.</p><div class="kbr" style="max-height:60vh;overflow:auto">${ch.map(c => `<div class="kbi"><div class="small muted">${c.ord + 1}${c.ref ? " · " + esc(c.ref) : ""}</div><div class="kbs" style="white-space:pre-wrap">${esc(c.text)}</div></div>`).join("")}</div>`); }); });
   if (st.lendo) setTimeout(() => { if (state.view === "kb") loadView(); }, 4000);
 };
-const IA_TABS = [["cfg", "Configuração"], ["queue", "Fila de dúvidas"], ["conv", "Conversas"], ["stats", "Indicadores"], ["test", "Testar"]];
+const IA_TABS = [["cfg", "Configuração"], ["groups", "Grupos"], ["queue", "Fila de dúvidas"], ["conv", "Conversas"], ["stats", "Indicadores"], ["test", "Testar"]];
 async function iaHead() {
   const [st, s] = await Promise.all([api("/wa/status").catch(() => ({ state: "erro" })), api("/wa/stats").catch(() => ({}))]);
   const on = st.state === "open"; const tab = state.iaTab || "cfg";
