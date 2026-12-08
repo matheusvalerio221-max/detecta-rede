@@ -277,13 +277,13 @@ function unitModal(u) {
   bg.querySelector("#cnpjBtn").onclick = async () => {
     const d = bg.querySelector("[name=cnpj]").value.replace(/\D/g, ""); if (d.length !== 14) return toast("Digite os 14 números do CNPJ");
     const b = bg.querySelector("#cnpjBtn"); b.disabled = true; b.textContent = "Buscando…";
-    try { const r = await fetch(`https://brasilapi.com.br/api/cnpj/v1/${d}`); if (!r.ok) throw new Error(); const x = await r.json();
+    try { const x = await api(`/cnpj/${d}`);
       set("cnpj", d.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, "$1.$2.$3/$4-$5")); set("razao_social", x.razao_social);
       if (!bg.querySelector("[name=name]").value) set("name", tc(x.nome_fantasia || x.razao_social));
-      set("cep", String(x.cep || "").replace(/^(\d{5})(\d{3})$/, "$1-$2")); set("endereco", tc([x.descricao_tipo_de_logradouro, x.logradouro].filter(Boolean).join(" "))); set("numero", x.numero); set("complemento", tc(x.complemento)); set("bairro", tc(x.bairro)); set("city", tc(x.municipio)); set("state", x.uf);
-      if (x.data_inicio_atividade && !bg.querySelector("[name=opened_at]").value) set("opened_at", x.data_inicio_atividade);
+      set("cep", String(x.cep || "").replace(/^(\d{5})(\d{3})$/, "$1-$2")); set("endereco", tc([x.tipo_logradouro, x.logradouro].filter(Boolean).join(" "))); set("numero", x.numero); set("complemento", tc(x.complemento)); set("bairro", tc(x.bairro)); set("city", tc(x.municipio)); set("state", x.uf);
+      if (x.abertura && !bg.querySelector("[name=opened_at]").value) set("opened_at", x.abertura);
       toast("Dados da Receita preenchidos. Confira antes de salvar."); }
-    catch { toast("Não encontrei esse CNPJ. Preencha à mão."); } finally { b.disabled = false; b.textContent = "Buscar"; }
+    catch {} finally { b.disabled = false; b.textContent = "Buscar"; }
   };
   bg.querySelector("[name=cep]").addEventListener("blur", async e => { const c = e.target.value.replace(/\D/g, ""); if (c.length !== 8 || bg.querySelector("[name=endereco]").value) return;
     try { const x = await fetch(`https://viacep.com.br/ws/${c}/json/`).then(r => r.json()); if (x.erro) return; set("endereco", x.logradouro); set("bairro", x.bairro); set("city", x.localidade); set("state", x.uf); bg.querySelector("[name=numero]").focus(); } catch {} });

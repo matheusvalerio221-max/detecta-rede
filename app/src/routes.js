@@ -136,6 +136,20 @@ route("GET", "/units", (ctx) => all(`select u.*, (select count(*) from users x w
   (select count(*) from tickets t where t.unit_id=u.id and t.status in ('andamento','aguardando')) t_progress,
   (select count(*) from tickets t where t.unit_id=u.id and t.status='resolvido') t_done from units u
   ${isNetwork(ctx.user) ? "" : "where u.id=?"} order by is_hq desc, name`, ...(isNetwork(ctx.user) ? [] : [ctx.user.unit_id])));
+/* busca de CNPJ feita pelo servidor (o navegador era bloqueado), com 3 fontes de reserva */
+const cnpjCache = new Map();
+route("GET", "/cnpj/:n", async (ctx) => {
+  const n = String(ctx.params.n).replace(/\D/g, ""); if (n.length !== 14) bad("Digite os 14 números do CNPJ.");
+  if (cnpjCache.has(n)) return cnpjCache.get(n);
+  const get_ = async (url) => { const r = await fetch(url, { headers: { "User-Agent": "DetectaRede/1.0", Accept: "application/json" }, signal: AbortSignal.timeout(12000) }); if (!r.ok) throw new Error(String(r.status)); return r.json(); };
+  const tries = [
+    async () => { const x = await get_(`https://brasilapi.com.br/api/cnpj/v1/${n}`); return { razao_social: x.razao_social, nome_fantasia: x.nome_fantasia, cep: x.cep, tipo_logradouro: x.descricao_tipo_de_logradouro, logradouro: x.logradouro, numero: x.numero, complemento: x.complemento, bairro: x.bairro, municipio: x.municipio, uf: x.uf, abertura: x.data_inicio_atividade }; },
+    async () => { const x = await get_(`https://publica.cnpj.ws/cnpj/${n}`); const e = x.estabelecimento || {}; return { razao_social: x.razao_social, nome_fantasia: e.nome_fantasia, cep: e.cep, tipo_logradouro: e.tipo_logradouro, logradouro: e.logradouro, numero: e.numero, complemento: e.complemento, bairro: e.bairro, municipio: e.cidade?.nome, uf: e.estado?.sigla, abertura: e.data_inicio_atividade }; },
+    async () => { const x = await get_(`https://receitaws.com.br/v1/cnpj/${n}`); if (x.status === "ERROR") throw new Error(x.message); const [d, m, y] = String(x.abertura || "").split("/"); return { razao_social: x.nome, nome_fantasia: x.fantasia, cep: x.cep, tipo_logradouro: "", logradouro: x.logradouro, numero: x.numero, complemento: x.complemento, bairro: x.bairro, municipio: x.municipio, uf: x.uf, abertura: y ? `${y}-${m}-${d}` : "" }; },
+  ];
+  for (const t of tries) { try { const r = await t(); if (r.razao_social) { r.cep = String(r.cep || "").replace(/\D/g, ""); cnpjCache.set(n, r); return r; } } catch {} }
+  throw new HttpError(404, "Não encontrei esse CNPJ agora. Confira os números ou preencha à mão.");
+});
 const UNIT_EXTRA = ["razao_social", "cep", "endereco", "numero", "complemento", "bairro", "licenca_num", "licenca_validade", "obs"];
 const unitVals = (b) => {
   const contacts = (Array.isArray(b.contacts) ? b.contacts : []).map(c => ({ name: String(c.name || "").trim().slice(0, 80), role: String(c.role || "").trim().slice(0, 60), email: String(c.email || "").trim().slice(0, 120),
