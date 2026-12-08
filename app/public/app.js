@@ -119,7 +119,7 @@ function loginView() {
   if (m === "forgot") return `<div class="login"><form class="box" id="forgotForm">${authHead}
     <h3 style="font-size:16px;margin-bottom:6px">Esqueci minha senha</h3><p class="small muted" style="margin-bottom:12px">Informe o e-mail do seu acesso. Enviaremos um link para criar uma nova senha.</p>
     <div class="fg"><div><label class="f" for="femail">E-mail</label><input class="in" id="femail" type="email" autocomplete="username" required value="${esc(state.lastEmail || "")}"></div>
-    <button class="btn p" style="justify-content:center">Enviar link</button></div><div id="loginErr"></div>
+    <div class="captcha" data-cap></div><button class="btn p" style="justify-content:center">Enviar link</button></div><div id="loginErr"></div>
     <p style="text-align:center;margin-top:14px"><button type="button" class="linkbtn" id="toLogin">← Voltar para o login</button></p></form></div>`;
   if (m === "reset") return `<div class="login"><form class="box" id="resetForm">${authHead}
     <h3 style="font-size:16px;margin-bottom:6px">Criar nova senha</h3><p class="small muted" style="margin-bottom:12px">Mínimo de 8 caracteres. Evite datas e o nome da empresa.</p>
@@ -130,19 +130,31 @@ function loginView() {
   return `<div class="login"><form class="box" id="loginForm">${authHead}
     <div class="fg"><div><label class="f" for="email">E-mail</label><input class="in" id="email" type="email" autocomplete="username" required value="${esc(state.lastEmail || "")}"></div>
     <div><label class="f" for="password">Senha</label><input class="in" id="password" type="password" autocomplete="current-password" required></div>
-    <button class="btn p" style="justify-content:center">Entrar</button></div><div id="loginErr">${state.authMsg ? `<div class="okmsg">${esc(state.authMsg)}</div>` : ""}</div>
+    <div class="captcha" data-cap></div><button class="btn p" style="justify-content:center">Entrar</button></div><div id="loginErr">${state.authMsg ? `<div class="okmsg">${esc(state.authMsg)}</div>` : ""}</div>
     <p style="text-align:center;margin-top:14px"><button type="button" class="linkbtn" id="toForgot">Esqueci minha senha</button></p></form></div>`;
 }
+/* "Não sou um robô" — Cloudflare Turnstile (só aparece se a franqueadora configurou as chaves) */
+let capCfg; const capTok = () => document.querySelector("[data-cap] [name='cf-turnstile-response']")?.value || "";
+async function mountCaptcha() {
+  const box = document.querySelector("[data-cap]"); if (!box) return;
+  if (capCfg === undefined) capCfg = await fetch("/api/auth/config").then(r => r.json()).catch(() => ({}));
+  if (!capCfg?.turnstile) return;
+  const draw = () => { box.innerHTML = ""; window.turnstile.render(box, { sitekey: capCfg.turnstile, language: "pt-br", theme: "light" }); };
+  if (window.turnstile) return draw();
+  if (!document.getElementById("cfts")) { const s = document.createElement("script"); s.id = "cfts"; s.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit"; s.async = true; s.onload = draw; document.head.appendChild(s); }
+}
+const capReset = () => { try { window.turnstile?.reset(document.querySelector("[data-cap]")); } catch {} };
 function bindLogin() {
-  const err = (m) => { $("#loginErr").innerHTML = `<div class="err">${esc(m)}</div>`; };
+  mountCaptcha();
+  const err = (m) => { $("#loginErr").innerHTML = `<div class="err">${esc(m)}</div>`; capReset(); };
   const go2 = (mode, msg) => { state.authMode = mode; state.authMsg = msg || null; render(); };
   $("#toForgot") && ($("#toForgot").onclick = () => { state.lastEmail = $("#email").value; go2("forgot"); });
   $("#toLogin") && ($("#toLogin").onclick = () => { if (state.authMode === "reset") history.replaceState(null, "", location.pathname); state.resetToken = null; go2("login"); });
   const lf = $("#loginForm"); if (lf) lf.onsubmit = async e => { e.preventDefault(); $("#loginErr").innerHTML = ""; state.authMsg = null;
-    try { await api("/auth/login", { method: "POST", body: { email: $("#email").value, password: $("#password").value } }); await boot(); }
+    try { await api("/auth/login", { method: "POST", body: { email: $("#email").value, password: $("#password").value, captcha: capTok() } }); await boot(); }
     catch (ex) { err(ex.message); } };
   const ff = $("#forgotForm"); if (ff) ff.onsubmit = async e => { e.preventDefault(); const b = ff.querySelector("button.p"); b.disabled = true;
-    try { state.lastEmail = $("#femail").value; const r = await api("/auth/forgot", { method: "POST", body: { email: state.lastEmail } }); go2("login", r.message + " Verifique também a caixa de spam."); }
+    try { state.lastEmail = $("#femail").value; const r = await api("/auth/forgot", { method: "POST", body: { email: state.lastEmail, captcha: capTok() } }); go2("login", r.message + " Verifique também a caixa de spam."); }
     catch (ex) { err(ex.message); b.disabled = false; } };
   const rf = $("#resetForm"); if (rf) rf.onsubmit = async e => { e.preventDefault();
     if ($("#np1").value !== $("#np2").value) return err("As duas senhas não são iguais.");

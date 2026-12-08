@@ -10,6 +10,7 @@ import { routes } from "./routes.js";
 import "./modules.js"; // Checklist, Universidade, arquivos
 import { initAval } from "./aval.js"; // Avaliações por link com evidência
 import { initGestao } from "./gestao.js"; // Manual de Gestão: nota mensal, níveis, painel
+import { initLib } from "./lib.js"; // Universidade › Biblioteca (pastas iguais ao computador)
 import { initKb } from "./kb.js"; // Central de Conhecimento (base de texto da Assistente IA)
 import { initIa } from "./ia.js"; // Assistente IA: quem recebe as dúvidas e quem pode falar com ela
 import { initWhatsapp } from "./whatsapp.js"; // WhatsApp (Evolution API) + Groq
@@ -92,6 +93,7 @@ const server = http.createServer(async (req, res) => {
 migrate();
 initAval();
 initGestao();
+initLib();
 initKb();
 initIa();
 initWhatsapp();

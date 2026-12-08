@@ -116,12 +116,12 @@ const AUD = { all: "Toda a rede", units: "Unidades selecionadas", franqueado: "T
 const MAX_VIDEO = 2 * 1024 * 1024 * 1024; // 2 GB
 const LK = { video: "Vídeo", text: "Texto", pdf: "PDF / imagem", link: "Link" };
 views.uni = async () => {
-  const sub = state.uniTab || "courses";
+  const sub = state.uniTab || "lib";
   const courses = await api(`/courses${isNet() && sub === "manage" ? "?all=1" : ""}`);
-  const tabs = [["courses", "Meus cursos"], ...(isNet() && can("university", 2) ? [["manage", "Gerenciar"], ["report", "Relatório"]] : [])];
+  const tabs = [["lib", "Biblioteca"], ["courses", "Cursos"], ...(isNet() && can("university", 2) ? [["manage", "Gerenciar"], ["report", "Relatório"]] : [])];
   const folders = [...new Set(courses.map(c => c.category || "Geral"))].sort((a, b) => a.localeCompare(b));
   $("#view").innerHTML = hd("Universidade Corporativa", isNet() ? "Treinamentos por pasta: vídeos, textos e arquivos, com prova e acompanhamento de conclusão." : "Seus treinamentos. Conclua as aulas e faça a prova quando houver.",
-    `${isNet() && can("university", 1) ? '<button class="btn" id="impFolder">' + IC.folder + ' Importar pasta</button> <button class="btn p" id="newCourse">+ Novo curso</button>' : ""}`) +
+    `${isNet() && can("university", 1) && sub !== "lib" ? '<button class="btn p" id="newCourse">+ Novo curso</button>' : ""}`) +
     `<div class="tabs">${tabs.map(([k, n]) => `<button class="tab ${k === sub ? "on" : ""}" data-tab="${k}">${n}</button>`).join("")}</div><div id="uniBody"></div>`;
   $("#view").querySelectorAll("[data-tab]").forEach(b => b.onclick = () => { state.uniTab = b.dataset.tab; loadView(); });
   const body = $("#uniBody");
@@ -129,7 +129,8 @@ views.uni = async () => {
     <p class="small muted" style="margin:4px 0 8px">${esc(c.description || "")}</p>
     <div class="row small" style="gap:10px"><span>${c.lessons} aula${c.lessons === 1 ? "" : "s"}</span>${c.questions ? `<span>prova${c.passed ? " (aprovado)" : ""}</span>` : ""}${!c.active ? '<span class="pill n">inativo</span>' : ""}<span style="margin-left:auto">${c.completed ? '<span class="pill ok">concluído</span>' : `${c.pct}%`}</span></div>
     <div class="bar" style="margin-top:6px"><i class="${c.completed ? "ok" : ""}" style="width:${c.pct}%"></i></div></div>`;
-  if (sub === "courses" || sub === "manage") {
+  if (sub === "lib") { await libView(body); }
+  else if (sub === "courses" || sub === "manage") {
     body.innerHTML = courses.length ? folders.map(f => `<div class="folder"><h3>${IC.folder} ${esc(f)} <span class="sub">${courses.filter(c => (c.category || "Geral") === f).length} curso(s)</span></h3><div class="courses">${courses.filter(c => (c.category || "Geral") === f).map(card).join("")}</div></div>`).join("")
       : `<div class="card"><div class="empty">${isNet() ? "Nenhum curso ainda. Crie o primeiro em “Novo curso” — ele entra na pasta que você digitar (ex.: Treinamento Operacional, Comercial)." : "Nenhum treinamento disponível para o seu perfil ainda."}</div></div>`;
     body.querySelectorAll("[data-course]").forEach(el => el.onclick = () => sub === "manage" ? courseEditor(+el.dataset.course) : courseModal(+el.dataset.course));
@@ -148,7 +149,6 @@ views.uni = async () => {
         <div class="tw"><table><tr><th>Curso</th><th>Aulas</th><th>Prova</th><th>Última aula vista</th><th>Visto em</th><th>Status</th></tr>${u.rows.filter(r => r.category === f.category).map(r => `<tr><td>${esc(r.course_title)}${r.mandatory ? ' <span class="pill brand">obrig.</span>' : ""}</td><td><div class="row small" style="gap:6px"><div class="bar" style="width:80px"><i class="${r.pct === 100 ? "ok" : ""}" style="width:${r.pct}%"></i></div>${r.done}/${r.lessons}</div></td><td class="small">${r.quiz ? (r.passed ? `<span class="pill ok">aprovado ${r.score}%</span>` : r.score != null ? `<span class="pill bad">reprovado ${r.score}%</span>` : '<span class="pill n">pendente</span>') : "—"}</td><td class="small">${esc(r.last_lesson || "—")}</td><td class="small num">${dt(r.last_at)}</td><td>${r.completed ? '<span class="pill ok">concluído</span>' : r.started ? '<span class="pill warn">em andamento</span>' : '<span class="pill n">não iniciou</span>'}</td></tr>`).join("")}</table></div></div>`).join("")); });
   }
   $("#newCourse") && ($("#newCourse").onclick = () => courseEditor(null, folders));
-  $("#impFolder") && ($("#impFolder").onclick = () => importFolderModal());
 };
 
 /* --- Visualização protegida: sem download para o franqueado, marca d'água em tudo --- */
@@ -308,84 +308,113 @@ async function mailCard() {
 }
 const _sec = views.sec; views.sec = async () => { await _sec(); await mailCard(); };
 
-/* ---------- Universidade: importar uma pasta inteira (um curso por subpasta) ---------- */
-const IMP_OK = /\.(pdf|mp4|webm|mov|mp3)$/i;
-const impClean = s => String(s).replace(/\s+/g, " ").replace(/\s*-\s*/g, " - ").replace(/\.+$/, "").trim();
-const impLessonTitle = n => impClean(n.replace(/\.[^.]+$/, "").replace(/_/g, " "));
-const impSortKey = n => n.replace(/\.[^.]+$/, "").replace(/^\s*\d+(\.\d+)?\s*[-.]?\s*/, "").toLowerCase();
-const impDefaultOn = (cat, course) => /^\d+(\.\d+)?\.?\s*manual/i.test(cat) && !/mat[eé]r?i?ais|modelo|contrato de franquia/i.test(course);
-function impGroup(files) {
-  const groups = new Map(), skipped = [];
-  for (const f of files) {
-    const parts = (f.webkitRelativePath || f.name).split("/"); if (parts.length > 1) parts.shift(); // tira a pasta escolhida
-    const name = parts.pop();
-    if (name.startsWith("~$") || name.startsWith(".")) continue;
-    if (!IMP_OK.test(name)) { skipped.push(parts.concat(name).join("/")); continue; }
-    if (f.size > MAX_VIDEO) { skipped.push(parts.concat(name).join("/") + " (maior que 2 GB)"); continue; }
-    const cat = impClean(parts[0] || "Geral"); const course = parts.length > 1 ? impClean(parts[1]) : cat;
-    const key = cat + "|" + course;
-    if (!groups.has(key)) groups.set(key, { cat, course, files: [] });
-    groups.get(key).files.push(f);
-  }
-  const list = [...groups.values()];
-  for (const g of list) g.files.sort((a, b) => impSortKey(a.name).localeCompare(impSortKey(b.name), "pt", { numeric: true }) || (/pdf$/i.test(a.name) ? -1 : 1));
-  list.sort((a, b) => (a.cat + a.course).localeCompare(b.cat + b.course, "pt", { numeric: true }));
-  return { list, skipped };
+/* =====================================================================
+   UNIVERSIDADE › BIBLIOTECA — pastas e arquivos iguais ao computador
+   ===================================================================== */
+const LIB_SKIP = /\.(md|cdr|zip|rar|7z|db|ini|lnk|tmp|exe|psd|ai)$/i;
+const LIB_OFFICE = /\.(pptx?|docx?|xlsx?|xlsm)$/i;
+const LIB_OK = /\.(pdf|mp4|webm|mov|mp3|jpe?g|png|webp|gif)$/i;
+const libBase = n => n.replace(/\.[^.]+$/, "");
+const libType = it => it.type === "folder" ? "Pasta de arquivos" : /^video\//.test(it.mime || "") ? "Vídeo" : /^audio\//.test(it.mime || "") ? "Áudio" : /^image\//.test(it.mime || "") ? "Imagem" : /pdf/.test(it.mime || "") ? "Documento PDF" : "Arquivo";
+const libIcon = it => it.type === "folder" ? `<span class="li-ic fo">${IC.folder}</span>` : /^video\//.test(it.mime || "") ? `<span class="li-ic vi">${IC.video}</span>` : /^image\//.test(it.mime || "") ? `<span class="li-ic im">${IC.cam}</span>` : `<span class="li-ic pd">${IC.file}</span>`;
+const libSize = n => !n ? "" : n >= 1073741824 ? (n / 1073741824).toFixed(1) + " GB" : n >= 1048576 ? Math.round(n / 1048576) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB";
+const libSort = (a, b) => (a.type === b.type ? 0 : a.type === "folder" ? -1 : 1) || a.name.localeCompare(b.name, "pt", { numeric: true, sensitivity: "base" });
+
+async function libView(body) {
+  const parent = state.libFolder || null;
+  let d; try { d = await api(`/lib${parent ? `?parent=${parent}` : ""}`); } catch { state.libFolder = null; return; }
+  const items = d.items.sort(libSort);
+  const crumbs = [{ id: null, name: "Biblioteca" }, ...d.path];
+  body.innerHTML = `<div class="card lib">
+    <div class="lib-bar"><div class="crumbs">${crumbs.map((c, i) => i === crumbs.length - 1 ? `<b>${esc(c.name)}</b>` : `<button class="linkbtn" data-go="${c.id ?? ""}">${esc(c.name)}</button><span class="muted">›</span>`).join(" ")}</div>
+      ${d.can_manage ? `<div class="row" style="gap:6px"><button class="btn s" id="libNew">${IC.plus} Nova pasta</button>
+        <label class="btn s">${IC.upl} Enviar arquivos<input type="file" id="libFiles" multiple style="display:none"></label>
+        <label class="btn s p">${IC.folder} Enviar pasta<input type="file" id="libDir" webkitdirectory directory multiple style="display:none"></label></div>` : ""}</div>
+    ${items.length ? `<table class="fit lib-t"><thead><tr><th>Nome</th><th style="width:150px">Tipo</th><th style="width:90px">Tamanho</th>${d.can_manage ? '<th style="width:96px"></th>' : ""}</tr></thead><tbody>
+      ${items.map(it => `<tr data-it="${it.id}"><td><button class="lib-n" data-open="${it.id}">${libIcon(it)}<span class="ell">${esc(it.type === "folder" ? it.name : libBase(it.name))}</span>${it.type === "file" && it.file_status && it.file_status !== "pronto" ? ` <span class="pill ${it.file_status === "erro" ? "bad" : "n"}">${it.file_status === "erro" ? "erro" : "preparando"}</span>` : ""}</button></td>
+        <td class="small muted">${libType(it)}${it.type === "folder" ? ` · ${it.children} item(s)` : ""}</td><td class="small muted">${libSize(it.size)}</td>
+        ${d.can_manage ? `<td style="text-align:right;white-space:nowrap"><button class="btn s ghost" data-ren="${it.id}" title="Renomear">✎</button><button class="btn s ghost" data-del="${it.id}" title="Excluir" style="color:var(--bad)">${IC.x}</button></td>` : ""}</tr>`).join("")}
+    </tbody></table>` : `<div class="empty">${d.can_manage ? (parent ? "Pasta vazia. Use “Enviar arquivos” ou “Enviar pasta”." : "A Biblioteca está vazia. Clique em “Enviar pasta” e escolha, por exemplo, a pasta “1. Manual- Abertura legal e da Unidade Física”: ela aparece aqui igualzinha, com subpastas e arquivos.") : "Nenhum material nesta pasta ainda."}</div>`}
+  </div>`;
+  const go = id => { state.libFolder = id || null; loadView(); };
+  body.querySelectorAll("[data-go]").forEach(b => b.onclick = () => go(b.dataset.go ? +b.dataset.go : null));
+  body.querySelectorAll("[data-open]").forEach(b => b.onclick = () => { const it = items.find(x => x.id === +b.dataset.open); if (it.type === "folder") go(it.id); else libOpen(it, items.filter(x => x.type === "file"), d); });
+  body.querySelectorAll("[data-ren]").forEach(b => b.onclick = async () => { const it = items.find(x => x.id === +b.dataset.ren); const n = prompt("Novo nome:", it.name); if (!n || n === it.name) return; await api(`/lib/${it.id}`, { method: "PATCH", body: { name: n } }); loadView(); });
+  body.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => { const it = items.find(x => x.id === +b.dataset.del); if (!confirm(`Excluir "${it.name}"${it.type === "folder" ? " e tudo que está dentro" : ""}? Não dá para desfazer.`)) return; await api(`/lib/${it.id}`, { method: "DELETE" }); toast("Excluído."); loadView(); });
+  const nb = body.querySelector("#libNew"); if (nb) nb.onclick = async () => { const n = prompt("Nome da nova pasta:"); if (!n?.trim()) return; await api("/lib/folders", { method: "POST", body: { parent_id: parent, name: n.trim() } }); loadView(); };
+  const fi = body.querySelector("#libFiles"); if (fi) fi.onchange = e => libUpload([...e.target.files], parent, false);
+  const di = body.querySelector("#libDir"); if (di) di.onchange = e => libUpload([...e.target.files], parent, true);
 }
-const gb = n => n >= 1073741824 ? (n / 1073741824).toFixed(1) + " GB" : Math.max(1, Math.round(n / 1048576)) + " MB";
-async function importFolderModal() {
-  const existing = await api("/courses?all=1");
-  const has = (cat, title) => existing.some(c => (c.category || "Geral") === cat && c.title === title);
-  const bg = openModal(`${IC.folder} Importar pasta para a Universidade`, `
-    <p class="small muted">Escolha a pasta com os manuais. Cada subpasta vira um curso (a pasta de cima vira a pasta da Universidade). Entram PDF, vídeo (MP4/MOV/WEBM) e áudio MP3; PowerPoint e Word precisam estar em PDF. Os franqueados só visualizam, com marca d'água.</p>
-    <label class="btn p" style="margin:6px 0">${IC.upl} Escolher pasta<input type="file" id="impDir" webkitdirectory directory multiple style="display:none"></label>
-    <div id="impBody"></div>`, '<button type="button" class="btn p" id="impGo" disabled>Importar selecionados</button>');
-  bg.querySelector(".modal").style.maxWidth = "980px";
-  let groups = [];
-  bg.querySelector("#impDir").onchange = (e) => {
-    const { list, skipped } = impGroup([...e.target.files]); groups = list;
-    const tot = list.reduce((s, g) => s + g.files.reduce((x, f) => x + f.size, 0), 0);
-    bg.querySelector("#impBody").innerHTML = !list.length ? '<div class="empty">Nenhum PDF ou vídeo encontrado nessa pasta.</div>' : `
-      <div class="row small" style="gap:10px;margin:8px 0;flex-wrap:wrap">
-        <span>Público: <select class="in" id="impAud" style="width:auto"><option value="all">Toda a rede</option><option value="franqueado">Só franqueados</option><option value="tecnico">Só técnicos</option><option value="franqueadora">Só franqueadora (rascunho)</option></select></span>
-        <label class="row" style="gap:4px"><input type="checkbox" id="impAll"> marcar todos</label>
-        <span class="muted" id="impTot">${list.length} curso(s) encontrados · ${gb(tot)}</span></div>
-      <div style="max-height:46vh;overflow:auto;border:1px solid var(--line);border-radius:10px">
-      <table class="fit"><thead><tr><th style="width:34px"></th><th>Pasta</th><th>Curso</th><th style="width:90px">Aulas</th><th style="width:80px">Tamanho</th><th style="width:170px">Situação</th></tr></thead><tbody>
-      ${list.map((g, i) => { const ex = has(g.cat, g.course); const sz = g.files.reduce((x, f) => x + f.size, 0); const nv = g.files.filter(f => !/pdf$/i.test(f.name)).length;
-        return `<tr data-g="${i}"><td><input type="checkbox" data-ck ${!ex && impDefaultOn(g.cat, g.course) ? "checked" : ""}></td><td title="${esc(g.cat)}"><span class="ell">${esc(g.cat)}</span></td>
-        <td title="${esc(g.files.map(f => f.name).join("\n"))}"><b class="ell">${esc(g.course)}</b></td><td>${g.files.length - nv} PDF${nv ? ` · ${nv} vídeo` : ""}</td><td>${gb(sz)}</td>
-        <td data-st class="small">${ex ? '<span class="pill n">já existe</span>' : '<span class="muted">—</span>'}</td></tr>`; }).join("")}
-      </tbody></table></div>
-      ${skipped.length ? `<details class="small" style="margin-top:8px"><summary class="muted">${skipped.length} arquivo(s) ignorados (Word, Excel, imagens, CorelDraw…)</summary><div class="muted" style="max-height:120px;overflow:auto">${skipped.map(esc).join("<br>")}</div></details>` : ""}
-      <p class="small muted" id="impMsg" style="margin-top:8px">Vídeos grandes demoram: deixe esta janela aberta até terminar. Depois o sistema aplica a marca d'água em segundo plano.</p>`;
-    const upd = () => { const sel = groups.filter((g, i) => bg.querySelector(`tr[data-g="${i}"] [data-ck]`)?.checked); bg.querySelector("#impGo").disabled = !sel.length;
-      const t = sel.reduce((s, g) => s + g.files.reduce((x, f) => x + f.size, 0), 0); const el = bg.querySelector("#impTot"); if (el) el.textContent = `${sel.length} de ${groups.length} curso(s) selecionados · ${gb(t)}`; };
-    bg.querySelectorAll("[data-ck]").forEach(c => c.onchange = upd);
-    const all = bg.querySelector("#impAll"); if (all) all.onchange = () => { bg.querySelectorAll("[data-ck]").forEach(c => c.checked = all.checked); upd(); };
-    upd();
+
+/* visualizar um arquivo (mesma proteção das aulas: sem download, marca d'água) */
+function libOpen(it, siblings, d) {
+  let cur = it;
+  const bg = openModal(`<span id="libTitle"></span>`, `<div id="libBody"></div>`, `<button type="button" class="btn" id="libPrev">← Anterior</button><button type="button" class="btn" id="libNext">Próximo →</button>`);
+  bg.querySelector(".modal").style.maxWidth = "1000px";
+  const draw = () => {
+    bg.querySelector("#libTitle").innerHTML = `${esc(libBase(cur.name))} <span class="sub">${libType(cur)}</span>`;
+    const l = { kind: /^video\//.test(cur.mime || "") ? "video" : "pdf", file_id: cur.file_id, file_mime: cur.mime, file_status: cur.file_status, file_pages: cur.file_pages, file_error: cur.file_error };
+    bg.querySelector("#libBody").innerHTML = protectedContent(l, { can_download: d.can_download });
+    const i = siblings.findIndex(x => x.id === cur.id);
+    bg.querySelector("#libPrev").disabled = i <= 0; bg.querySelector("#libNext").disabled = i >= siblings.length - 1;
+    clearTimeout(bg._poll);
+    if (cur.file_status !== "pronto" && cur.file_status !== "erro") bg._poll = setTimeout(async () => {
+      if (!document.body.contains(bg)) return; const st = await api(`/lm-status/${cur.file_id}`).catch(() => null);
+      if (st) { cur.file_status = st.proc_status; cur.file_pages = st.pages; cur.file_error = st.error; } if (document.body.contains(bg)) draw(); }, 8000);
   };
-  bg.querySelector("#impGo").onclick = async () => {
-    const go = bg.querySelector("#impGo"), msg = bg.querySelector("#impMsg"), aud = bg.querySelector("#impAud").value;
-    const sel = groups.map((g, i) => ({ g, tr: bg.querySelector(`tr[data-g="${i}"]`) })).filter(x => x.tr.querySelector("[data-ck]").checked);
-    go.disabled = true; bg.querySelectorAll("[data-ck], #impAll, #impAud, #impDir").forEach(x => x.disabled = true); bg.querySelector("[data-x]").disabled = true;
+  bg.querySelector("#libPrev").onclick = () => { cur = siblings[siblings.findIndex(x => x.id === cur.id) - 1]; draw(); };
+  bg.querySelector("#libNext").onclick = () => { cur = siblings[siblings.findIndex(x => x.id === cur.id) + 1]; draw(); };
+  draw();
+}
+
+/* enviar arquivos ou uma pasta inteira (mantém nomes e subpastas) */
+function libPlan(files, isDir) {
+  const send = [], skipped = [];
+  const rel = f => (isDir ? f.webkitRelativePath : f.name) || f.name;
+  const all = new Set(files.map(f => rel(f).toLowerCase()));
+  for (const f of files) {
+    const r = rel(f), name = r.split("/").pop();
+    if (name.startsWith("~$") || name.startsWith(".") || /^thumbs\.db$/i.test(name)) continue;
+    if (LIB_SKIP.test(name)) { skipped.push([r, "formato ignorado"]); continue; }
+    if (LIB_OFFICE.test(name)) { const pdf = r.replace(/\.[^.]+$/, ".pdf").toLowerCase(); if (!all.has(pdf)) skipped.push([r, "Office sem PDF — salve como PDF"]); continue; } // já existe o PDF: mostra só ele
+    if (!LIB_OK.test(name)) { skipped.push([r, "formato não suportado"]); continue; }
+    if (f.size > MAX_VIDEO) { skipped.push([r, "maior que 2 GB"]); continue; }
+    send.push({ f, dirs: r.split("/").slice(0, -1), name });
+  }
+  send.sort((a, b) => (a.dirs.join("/") + "/" + a.name).localeCompare(b.dirs.join("/") + "/" + b.name, "pt", { numeric: true }));
+  return { send, skipped };
+}
+async function libUpload(files, parent, isDir) {
+  if (!files.length) return;
+  const { send, skipped } = libPlan(files, isDir);
+  const total = send.reduce((s, x) => s + x.f.size, 0);
+  const top = isDir ? (files[0].webkitRelativePath || "").split("/")[0] : null;
+  const bg = openModal(`${IC.upl} Enviar para a Biblioteca`, `
+    <p>${isDir ? `Pasta <b>${esc(top)}</b>: ` : ""}<b>${send.length}</b> arquivo(s) · ${libSize(total)}${skipped.length ? ` · <span class="muted">${skipped.length} ignorado(s)</span>` : ""}</p>
+    <p class="small muted">Os nomes e as subpastas ficam iguais aos do computador. PowerPoint, Word e Excel entram pela versão em PDF que está ao lado deles. Arquivos que já estão na Biblioteca com o mesmo nome e tamanho são pulados.</p>
+    ${skipped.length ? `<details class="small"><summary class="muted">Ver ignorados</summary><div class="muted" style="max-height:140px;overflow:auto">${skipped.map(([r, why]) => `${esc(r)} — ${why}`).join("<br>")}</div></details>` : ""}
+    <div id="libProg" style="margin-top:10px"></div>`, `<button type="button" class="btn p" id="libGo" ${send.length ? "" : "disabled"}>Enviar</button>`);
+  bg.querySelector("#libGo").onclick = async () => {
+    const go = bg.querySelector("#libGo"), x = bg.querySelector("[data-x]"), pr = bg.querySelector("#libProg"); go.disabled = true; x.disabled = true;
     const warn = e => { e.preventDefault(); e.returnValue = ""; }; window.addEventListener("beforeunload", warn);
-    let okC = 0, failF = 0;
-    for (const { g, tr } of sel) {
-      const st = tr.querySelector("[data-st]"); const lessons = [];
-      for (let k = 0; k < g.files.length; k++) {
-        const f = g.files[k]; st.innerHTML = `enviando ${k + 1}/${g.files.length} <b>0%</b>`; msg.textContent = `${g.course}: ${f.name}`;
-        const up = await uploadFile(f, "lesson", null, MAX_VIDEO, p => { const b = st.querySelector("b"); if (b) b.textContent = p + "%"; });
-        if (up) lessons.push({ title: impLessonTitle(f.name), kind: /pdf$/i.test(f.name) || /^audio/.test(up.mime) ? "pdf" : "video", content: "", file_id: up.id }); else failF++;
-      }
-      if (!lessons.length) { st.innerHTML = '<span class="pill bad">falhou</span>'; continue; }
+    const folderIds = new Map(), listing = new Map(); let done = 0, ok = 0, skip = 0; const fails = [];
+    const ensure = async dirs => { let p = parent; for (let i = 0; i < dirs.length; i++) { const k = dirs.slice(0, i + 1).join("/"); if (!folderIds.has(k)) folderIds.set(k, (await api("/lib/folders", { method: "POST", body: { parent_id: p, name: dirs[i] } })).id); p = folderIds.get(k); } return p; };
+    const existing = async fid => { const k = String(fid); if (!listing.has(k)) listing.set(k, (await api(`/lib${fid ? `?parent=${fid}` : ""}`)).items.filter(i => i.type === "file")); return listing.get(k); };
+    for (let n = 0; n < send.length; n++) {
+      const { f, dirs, name } = send[n];
+      const paint = p => { pr.innerHTML = `<div class="small">${n + 1} de ${send.length} · ${esc([...dirs, name].join(" › "))}</div><div class="bar" style="margin:6px 0"><i style="width:${Math.round((done + f.size * p / 100) / Math.max(1, total) * 100)}%"></i></div><div class="small muted">${libSize(done + f.size * p / 100)} de ${libSize(total)} · arquivo atual ${p}%</div>`; };
+      paint(0);
       try {
-        await api("/courses", { method: "POST", body: { title: g.course, category: g.cat, audience: aud, mandatory: false, pass_score: 70, lessons, questions: [], notify: false } });
-        st.innerHTML = `<span class="pill ok">criado · ${lessons.length} aula(s)</span>`; okC++;
-      } catch (e) { st.innerHTML = `<span class="pill bad">erro ao criar</span>`; }
+        const fid = await ensure(dirs);
+        if ((await existing(fid)).some(i => i.name === name && i.size === f.size)) { skip++; done += f.size; continue; }
+        const up = await uploadFile(f, "lesson", null, MAX_VIDEO, paint);
+        if (!up) { fails.push(name); done += f.size; continue; }
+        await api("/lib/files", { method: "POST", body: { folder_id: fid, name, file_id: up.id } }); ok++;
+      } catch (e) { fails.push(name); }
+      done += f.size;
     }
-    window.removeEventListener("beforeunload", warn); bg.querySelector("[data-x]").disabled = false;
-    msg.textContent = `Pronto: ${okC} curso(s) criados${failF ? ` · ${failF} arquivo(s) falharam (rode de novo só com eles)` : ""}. A marca d'água dos vídeos continua em segundo plano.`;
-    toast(`${okC} curso(s) importados`); bg.querySelector("[data-x]").onclick = () => { bg.remove(); loadView(); };
+    window.removeEventListener("beforeunload", warn); x.disabled = false; go.style.display = "none";
+    pr.innerHTML = `<div class="okmsg">Pronto: ${ok} enviado(s)${skip ? `, ${skip} já estavam lá` : ""}${fails.length ? `. <b>${fails.length} falharam</b> (envie de novo: só os que faltam sobem)` : ""}.</div>${fails.length ? `<div class="small muted" style="max-height:120px;overflow:auto">${fails.map(esc).join("<br>")}</div>` : ""}<p class="small muted">Vídeos e PDFs ficam “preparando” alguns minutos enquanto o sistema aplica a marca d'água.</p>`;
+    x.onclick = () => { bg.remove(); loadView(); };
   };
 }

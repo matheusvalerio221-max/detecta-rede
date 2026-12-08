@@ -15,9 +15,32 @@ export const scoped = (ctx, unit_id) => { if (!isNetwork(ctx.user) && Number(uni
 const E = (s) => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
 /* ---------- Auth ---------- */
-route("POST", "/auth/login", (ctx) => {
+/* Proteção do login: "Não sou um robô" (Cloudflare Turnstile, ativo quando as chaves estão no .env)
+   + bloqueio por excesso de tentativas erradas (sempre ativo). */
+const TS_SITE = process.env.TURNSTILE_SITE_KEY || "", TS_SECRET = process.env.TURNSTILE_SECRET || "";
+async function humanCheck(ctx) {
+  if (!TS_SITE || !TS_SECRET) return;
+  const token = String(ctx.body.captcha || "");
+  if (!token) throw new HttpError(400, "Confirme que você não é um robô.");
+  let ok = false;
+  try {
+    const r = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ secret: TS_SECRET, response: token, remoteip: ctx.ip || "" }), signal: AbortSignal.timeout(8000) });
+    ok = !!(await r.json()).success;
+  } catch { ok = true; } // Cloudflare fora do ar: não tranca a rede inteira (o bloqueio por tentativas continua valendo)
+  if (!ok) throw new HttpError(400, "Verificação \"não sou um robô\" falhou. Tente de novo.");
+}
+function tooMany(ctx, userId) {
+  const ipFails = get("select count(*) n from login_history where ip=? and ok=0 and at>datetime('now','-15 minutes')", ctx.ip || "").n;
+  const uFails = userId ? get("select count(*) n from login_history where user_id=? and ok=0 and at>datetime('now','-15 minutes')", userId).n : 0;
+  if (ipFails >= 10 || uFails >= 5) throw new HttpError(429, "Muitas tentativas erradas. Aguarde 15 minutos e tente de novo (ou use \"Esqueci minha senha\").");
+}
+route("GET", "/auth/config", () => ({ turnstile: TS_SITE && TS_SECRET ? TS_SITE : null }), { auth: false });
+route("POST", "/auth/login", async (ctx) => {
   const { email, password } = ctx.body;
   const u = get("select * from users where lower(email)=lower(?)", email || "");
+  tooMany(ctx, u?.id);
+  await humanCheck(ctx);
   const pw = u && checkPassword(password || "", u.password_hash);
   const ok = pw && u.active && u.approval === "aprovado";
   run("insert into login_history(user_id,ip,ok) values(?,?,?)", u?.id ?? null, ctx.ip, ok ? 1 : 0);
@@ -33,7 +56,8 @@ route("POST", "/auth/logout", (ctx) => { ctx.setCookie = cookieHeader("", true);
 /* Esqueci minha senha: link por e-mail válido por 1 hora, uso único.
    A resposta é sempre a mesma, exista ou não o e-mail (não revela quem tem cadastro). */
 const sha = (t) => crypto.createHash("sha256").update(t).digest("hex");
-route("POST", "/auth/forgot", (ctx) => {
+route("POST", "/auth/forgot", async (ctx) => {
+  await humanCheck(ctx);
   const email = String(ctx.body.email || "").trim().toLowerCase();
   const generic = { ok: true, message: "Se o e-mail estiver cadastrado, você receberá um link para criar uma nova senha em alguns minutos." };
   if (!email) bad("Informe o e-mail.");

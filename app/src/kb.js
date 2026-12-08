@@ -107,6 +107,13 @@ async function processDoc(d) {
 export function syncUniversity() {
   const lessons = all(`select l.id, l.title, l.kind, l.file_id, l.content, c.title course_title, c.category, f.mime from lessons l join courses c on c.id=l.course_id
     left join files f on f.id=l.file_id where l.active=1 and c.active=1 and (l.kind='text' or l.file_id is not null)`);
+  // Biblioteca: cada arquivo entra com lesson_id negativo (-id do item), título = caminho das pastas
+  try {
+    for (const it of all("select i.id, i.name, i.file_id, i.parent_id, f.mime from lib_items i join files f on f.id=i.file_id where i.type='file'")) {
+      const parts = []; let p = it.parent_id; while (p) { const x = get("select name, parent_id from lib_items where id=?", p); if (!x) break; parts.unshift(x.name); p = x.parent_id; }
+      lessons.push({ id: -it.id, title: it.name.replace(/\.[^.]+$/, ""), kind: "pdf", file_id: it.file_id, course_title: parts.slice(1).join(" › ") || parts[0] || "Biblioteca", category: parts[0] || "Biblioteca", mime: it.mime });
+    }
+  } catch {}
   let added = 0;
   for (const l of lessons) {
     const title = `${l.course_title} › ${l.title}`;

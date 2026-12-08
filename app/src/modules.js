@@ -7,6 +7,7 @@ import { HttpError } from "./server.js";
 import { isNetwork, can } from "./auth.js";
 import { enqueueMedia, removeDerived, pagePath, wmVideoPath, needsProcessing } from "./media.js";
 import { route, need, bad, scoped } from "./routes.js";
+import { libHasFile } from "./lib.js";
 import { enqueue, layout, recipients } from "./mail.js";
 const E = (s) => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
@@ -41,6 +42,7 @@ function lessonFileFor(ctx, fileId) {
   need(ctx, "university", 0);
   const f = get("select * from files where id=? and kind='lesson'", fileId); if (!f) throw new HttpError(404, "Material não encontrado.");
   if (canManageUni(ctx)) return f;
+  if (libHasFile(f.id)) return f; // Biblioteca: toda a rede visualiza (sempre protegido)
   const c = get("select c.* from lessons l join courses c on c.id=l.course_id where l.file_id=? and l.active=1 and c.active=1 limit 1", f.id);
   if (!c || !audienceOk(c, ctx.user)) throw new HttpError(403, "Sem acesso a este material.");
   return f;
