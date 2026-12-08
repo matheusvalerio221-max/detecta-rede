@@ -226,14 +226,17 @@ export function syncUniversity() {
 }
 
 /* ---------- busca (usada pela Assistente e pelo teste na tela) ---------- */
+/* busca: tira saudações/palavras vazias, reduz plural ("moscas" -> "mosca*") e dá peso 4x ao título do material */
+const stem = (w) => w.length > 4 && /ns$/.test(w) ? w.slice(0, -2) + "m" : w.length > 4 && /oes$/.test(w) ? w.slice(0, -3) : w.length > 4 && /aes$/.test(w) ? w.slice(0, -3) : w.length > 4 && /res$|zes$|ses$/.test(w) ? w.slice(0, -2) : w.length > 3 && /s$/.test(w) ? w.slice(0, -1) : w;
 export function searchKb(q, limit = 8) {
-  const terms = String(q || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^\w\s]/g, " ").split(/\s+/).filter(w => w.length > 2 && !STOP.has(w));
+  const terms = [...new Set(String(q || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^\w\s]/g, " ").split(/\s+/).filter(w => w.length > 2 && !STOP.has(w)).map(stem))];
   if (!terms.length) return [];
   const match = terms.map(t => `"${t}"*`).join(" OR ");
-  return all(`select k.id, k.ref, k.text, d.id doc_id, d.title, d.source, bm25(kb_fts) score, snippet(kb_fts, 0, '[[', ']]', ' … ', 24) snip
+  return all(`select k.id, k.ref, k.text, d.id doc_id, d.title, d.source, bm25(kb_fts, 1.0, 4.0) score, snippet(kb_fts, 0, '[[', ']]', ' … ', 24) snip
     from kb_fts join kb_chunks k on k.id=kb_fts.rowid join kb_docs d on d.id=k.doc_id where kb_fts match ? and d.use_ai=1 order by score limit ?`, match, limit);
 }
-const STOP = new Set("que para com uma por como mais mas dos das nos nas sao ser tem foi esta este essa esse isso qual quais quando onde porque pra pro ate sem sobre entre tambem muito pode posso devo fazer faco tenho voce voces ele ela eles elas meu minha seu sua nao sim the and".split(" "));
+const STOP = new Set(("que para com uma por como mais mas dos das nos nas sao ser tem foi esta este essa esse isso qual quais quando onde porque pra pro ate sem sobre entre tambem muito pode posso devo fazer faco tenho voce voces ele ela eles elas meu minha seu sua nao sim the and " +
+  "boa bom tarde dia dias noite ola oi pessoal gente favor por obrigado obrigada estou estamos esta tenho temos alguem sabe ajuda ajudar preciso precisamos gostaria queria quero indica indicam indicar recomenda recomendam melhor melhores fica ficam proximo proxima perto algum alguma qualquer tipo coisa caso cliente clientes").split(/\s+/));
 
 /* ---------- rotas ---------- */
 route("GET", "/kb", (ctx) => {
