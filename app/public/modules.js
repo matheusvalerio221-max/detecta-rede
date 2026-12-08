@@ -327,13 +327,13 @@ async function libView(body) {
   const crumbs = [{ id: null, name: "Biblioteca" }, ...d.path];
   body.innerHTML = `<div class="card lib">
     <div class="lib-bar"><div class="crumbs">${crumbs.map((c, i) => i === crumbs.length - 1 ? `<b>${esc(c.name)}</b>` : `<button class="linkbtn" data-go="${c.id ?? ""}">${esc(c.name)}</button><span class="muted">›</span>`).join(" ")}</div>
-      ${d.can_manage ? `<div class="row" style="gap:6px"><button class="btn s" id="libNew">${IC.plus} Nova pasta</button>
+      ${d.can_manage ? `<div class="row" style="gap:6px"><button class="btn s" id="libRep">${IC.eye} Visualizações</button><button class="btn s" id="libNew">${IC.plus} Nova pasta</button>
         <label class="btn s">${IC.upl} Enviar arquivos<input type="file" id="libFiles" multiple style="display:none"></label>
         <label class="btn s p">${IC.folder} Enviar pasta<input type="file" id="libDir" webkitdirectory directory multiple style="display:none"></label></div>` : ""}</div>
-    ${items.length ? `<table class="fit lib-t"><thead><tr><th>Nome</th><th style="width:150px">Tipo</th><th style="width:90px">Tamanho</th>${d.can_manage ? '<th style="width:96px"></th>' : ""}</tr></thead><tbody>
+    ${items.length ? `<table class="fit lib-t"><thead><tr><th>Nome</th><th style="width:140px">Tipo</th><th style="width:80px">Tamanho</th><th style="width:130px">Visto</th>${d.can_manage ? '<th style="width:150px"></th>' : ""}</tr></thead><tbody>
       ${items.map(it => `<tr data-it="${it.id}"><td><button class="lib-n" data-open="${it.id}">${libIcon(it)}<span class="ell">${esc(it.type === "folder" ? it.name : libBase(it.name))}</span>${it.type === "file" && it.file_status && it.file_status !== "pronto" ? ` <span class="pill ${it.file_status === "erro" ? "bad" : "n"}">${it.file_status === "erro" ? "erro" : "preparando"}</span>` : ""}</button></td>
-        <td class="small muted">${libType(it)}${it.type === "folder" ? ` · ${it.children} item(s)` : ""}</td><td class="small muted">${libSize(it.size)}</td>
-        ${d.can_manage ? `<td style="text-align:right;white-space:nowrap"><button class="btn s ghost" data-ren="${it.id}" title="Renomear">✎</button><button class="btn s ghost" data-del="${it.id}" title="Excluir" style="color:var(--bad)">${IC.x}</button></td>` : ""}</tr>`).join("")}
+        <td class="small muted">${libType(it)}${it.type === "folder" ? ` · ${it.children} item(s)` : ""}</td><td class="small muted">${libSize(it.size)}</td><td>${it.type === "file" ? libPctCell(it) : ""}</td>
+        ${d.can_manage ? `<td style="text-align:right;white-space:nowrap">${it.type === "file" ? `<button class="btn s ghost" data-vw="${it.id}" title="Quem viu e quanto">${IC.eye} ${it.viewers}</button>` : ""}<button class="btn s ghost" data-ren="${it.id}" title="Renomear">✎</button><button class="btn s ghost" data-del="${it.id}" title="Excluir" style="color:var(--bad)">${IC.x}</button></td>` : ""}</tr>`).join("")}
     </tbody></table>` : `<div class="empty">${d.can_manage ? (parent ? "Pasta vazia. Use “Enviar arquivos” ou “Enviar pasta”." : "A Biblioteca está vazia. Clique em “Enviar pasta” e escolha, por exemplo, a pasta “1. Manual- Abertura legal e da Unidade Física”: ela aparece aqui igualzinha, com subpastas e arquivos.") : "Nenhum material nesta pasta ainda."}</div>`}
   </div>`;
   const go = id => { state.libFolder = id || null; loadView(); };
@@ -341,31 +341,106 @@ async function libView(body) {
   body.querySelectorAll("[data-open]").forEach(b => b.onclick = () => { const it = items.find(x => x.id === +b.dataset.open); if (it.type === "folder") go(it.id); else libOpen(it, items.filter(x => x.type === "file"), d); });
   body.querySelectorAll("[data-ren]").forEach(b => b.onclick = async () => { const it = items.find(x => x.id === +b.dataset.ren); const n = prompt("Novo nome:", it.name); if (!n || n === it.name) return; await api(`/lib/${it.id}`, { method: "PATCH", body: { name: n } }); loadView(); });
   body.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => { const it = items.find(x => x.id === +b.dataset.del); if (!confirm(`Excluir "${it.name}"${it.type === "folder" ? " e tudo que está dentro" : ""}? Não dá para desfazer.`)) return; await api(`/lib/${it.id}`, { method: "DELETE" }); toast("Excluído."); loadView(); });
+  if (d.can_manage && !parent) { body.insertAdjacentHTML("beforeend", await libPeopleHtml()); body.querySelectorAll("[data-pu]").forEach(t => t.onclick = () => libPerson(+t.dataset.pu)); }
+  body.querySelectorAll("[data-vw]").forEach(b => b.onclick = () => libViewers(+b.dataset.vw));
+  const rb = body.querySelector("#libRep"); if (rb) rb.onclick = libReport;
   const nb = body.querySelector("#libNew"); if (nb) nb.onclick = async () => { const n = prompt("Nome da nova pasta:"); if (!n?.trim()) return; await api("/lib/folders", { method: "POST", body: { parent_id: parent, name: n.trim() } }); loadView(); };
   const fi = body.querySelector("#libFiles"); if (fi) fi.onchange = e => libUpload([...e.target.files], parent, false);
   const di = body.querySelector("#libDir"); if (di) di.onchange = e => libUpload([...e.target.files], parent, true);
 }
 
-/* visualizar um arquivo (mesma proteção das aulas: sem download, marca d'água) */
+const mmss = n => { n = Math.max(0, Math.round(n || 0)); const h = Math.floor(n / 3600), m = Math.floor(n % 3600 / 60), x = n % 60; return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(x).padStart(2, "0"); };
+const libPctCell = it => { const p = it.my_pct || 0; const tone = p >= 90 ? "ok" : p > 0 ? "" : "";
+  return `<div class="small" title="${it.my_pct == null ? "Ainda não aberto" : `Você viu ${p}%${it.my_secs ? ` (${mmss(it.my_secs)})` : ""}`}"><div class="bar" style="height:6px;margin:0 0 3px"><i class="${tone}" style="width:${p}%"></i></div><span class="muted">${it.my_pct == null ? "não aberto" : p >= 90 ? `${IC.check} ${p}%` : p + "%"}</span></div>`; };
+
+/* visualizar um arquivo (mesma proteção das aulas: sem download, marca d'água) e contar quanto foi visto */
 function libOpen(it, siblings, d) {
-  let cur = it;
-  const bg = openModal(`<span id="libTitle"></span>`, `<div id="libBody"></div>`, `<button type="button" class="btn" id="libPrev">← Anterior</button><button type="button" class="btn" id="libNext">Próximo →</button>`);
+  let cur = it, trk = null;
+  const bg = openModal(`<span id="libTitle"></span>`, `<div id="libSeen" class="small" style="margin:-4px 0 8px"></div><div id="libBody"></div>`, `<button type="button" class="btn" id="libPrev">← Anterior</button><button type="button" class="btn" id="libNext">Próximo →</button>`);
   bg.querySelector(".modal").style.maxWidth = "1000px";
-  const draw = () => {
+  const seenLine = (p, secs, dur, pages) => { const el = bg.querySelector("#libSeen"); if (!el) return;
+    el.innerHTML = `<div class="row" style="gap:10px;align-items:center"><div class="bar" style="flex:1;max-width:320px;height:8px;margin:0"><i class="${p >= 90 ? "ok" : ""}" style="width:${p}%"></i></div><b>${p}%</b><span class="muted">${dur ? `você assistiu ${mmss(secs)} de ${mmss(dur)}` : pages ? `você viu ${Math.round(p * pages / 100)} de ${pages} página(s)` : ""}</span></div>`; };
+  const stop = () => { if (trk) { trk.flush(true); trk.end(); trk = null; } };
+  const draw = async () => {
+    stop();
     bg.querySelector("#libTitle").innerHTML = `${esc(libBase(cur.name))} <span class="sub">${libType(cur)}</span>`;
-    const l = { kind: /^video\//.test(cur.mime || "") ? "video" : "pdf", file_id: cur.file_id, file_mime: cur.mime, file_status: cur.file_status, file_pages: cur.file_pages, file_error: cur.file_error };
+    const isVid = /^(video|audio)\//.test(cur.mime || "");
+    const l = { kind: isVid ? "video" : "pdf", file_id: cur.file_id, file_mime: cur.mime, file_status: cur.file_status, file_pages: cur.file_pages, file_error: cur.file_error };
     bg.querySelector("#libBody").innerHTML = protectedContent(l, { can_download: d.can_download });
+    bg.querySelector("#libSeen").innerHTML = "";
     const i = siblings.findIndex(x => x.id === cur.id);
     bg.querySelector("#libPrev").disabled = i <= 0; bg.querySelector("#libNext").disabled = i >= siblings.length - 1;
     clearTimeout(bg._poll);
-    if (cur.file_status !== "pronto" && cur.file_status !== "erro") bg._poll = setTimeout(async () => {
+    if (cur.file_status !== "pronto" && cur.file_status !== "erro") { bg._poll = setTimeout(async () => {
       if (!document.body.contains(bg)) return; const st = await api(`/lm-status/${cur.file_id}`).catch(() => null);
-      if (st) { cur.file_status = st.proc_status; cur.file_pages = st.pages; cur.file_error = st.error; } if (document.body.contains(bg)) draw(); }, 8000);
+      if (st) { cur.file_status = st.proc_status; cur.file_pages = st.pages; cur.file_error = st.error; } if (document.body.contains(bg)) draw(); }, 8000); return; }
+    const me = cur; const prog = await api(`/lib/${me.id}/progress`).catch(() => ({ seen: "", pct: 0, secs: 0, last_pos: 0 }));
+    if (me !== cur || !document.body.contains(bg)) return;
+    trk = libTracker(me, bg, prog, (r, dur, pages) => { me.my_pct = r.pct; me.my_secs = r.secs; seenLine(r.pct, r.secs, dur, pages); });
   };
+  const closeBtn = bg.querySelector("[data-x]"); const oldClose = closeBtn.onclick;
+  closeBtn.onclick = () => { stop(); clearTimeout(bg._poll); bg.remove(); loadView(); };
+  bg.addEventListener("click", e => { if (e.target === bg) { stop(); loadView(); } });
   bg.querySelector("#libPrev").onclick = () => { cur = siblings[siblings.findIndex(x => x.id === cur.id) - 1]; draw(); };
   bg.querySelector("#libNext").onclick = () => { cur = siblings[siblings.findIndex(x => x.id === cur.id) + 1]; draw(); };
   draw();
 }
+/* registra trechos assistidos (5 s) do vídeo e páginas vistas do PDF; envia a cada 15 s e ao fechar */
+function libTracker(it, bg, prog, onUpd) {
+  const marks = new Set(); let timer, obs, dur = 0, pos = 0, pages = it.file_pages || 0, opened = true;
+  const known = new Set([...(prog.seen || "")].map((c, i) => c === "1" ? i : -1).filter(i => i >= 0));
+  const send = (keep) => {
+    if (!marks.size && !opened) return; const body = JSON.stringify({ marks: [...marks], duration: dur, pos, pages, open: opened });
+    marks.forEach(m => known.add(m)); marks.clear(); opened = false;
+    const req = fetch(`/api/lib/${it.id}/progress`, { method: "POST", credentials: "same-origin", keepalive: !!keep, headers: { "Content-Type": "application/json" }, body });
+    if (!keep) req.then(r => r.json()).then(r => onUpd(r, dur, pages)).catch(() => {});
+  };
+  const vid = bg.querySelector("#libBody video, #libBody audio");
+  if (vid) {
+    let last = null;
+    vid.addEventListener("loadedmetadata", () => { dur = vid.duration || 0; const total = Math.ceil(dur / 5);
+      if (prog.last_pos > 5 && prog.last_pos < dur - 10) { vid.currentTime = prog.last_pos; toast(`Continuando de onde parou (${mmss(prog.last_pos)})`); }
+      const pct = total ? Math.round(known.size / total * 100) : 0; onUpd({ pct, secs: Math.min(dur, known.size * 5) }, dur, 0); send(false); });
+    vid.addEventListener("timeupdate", () => { const t = vid.currentTime; pos = t;
+      if (last !== null && !vid.seeking && t >= last && t - last < 2.5) { for (let s = Math.floor(last / 5); s <= Math.floor(t / 5); s++) if (!known.has(s)) marks.add(s); }
+      last = t; });
+    vid.addEventListener("seeking", () => { last = null; });
+    vid.addEventListener("pause", () => send(false)); vid.addEventListener("ended", () => { marks.add(Math.floor((dur - 0.1) / 5)); send(false); });
+  } else {
+    const pgs = [...bg.querySelectorAll("#libBody .pg")]; pages = pgs.length || pages; const tm = new Map();
+    const pct0 = pages ? Math.round(known.size / pages * 100) : 0; onUpd({ pct: pct0, secs: 0 }, 0, pages);
+    obs = new IntersectionObserver(es => es.forEach(e => { const idx = pgs.indexOf(e.target);
+      if (e.isIntersecting && (e.intersectionRatio >= 0.5 || e.intersectionRect.height >= window.innerHeight * 0.4)) { if (!tm.has(idx)) tm.set(idx, setTimeout(() => { if (!known.has(idx)) { marks.add(idx); send(false); } pos = idx; }, 1500)); }
+      else { clearTimeout(tm.get(idx)); tm.delete(idx); } }), { threshold: [0, 0.1, 0.25, 0.4, 0.5, 0.75, 1] });
+    pgs.forEach(p => obs.observe(p));
+    if (pages === 1) setTimeout(() => { if (!known.has(0)) { marks.add(0); send(false); } }, 1500);
+  }
+  timer = setInterval(() => { if (marks.size) send(false); }, 15000);
+  return { flush: (keep) => send(keep), end: () => { clearInterval(timer); obs && obs.disconnect(); } };
+}
+async function libViewers(id) {
+  const r = await api(`/lib/${id}/viewers`); const vid = /^(video|audio)\//.test(r.item.mime || "");
+  openModal(`${IC.eye} Quem viu: ${esc(libBase(r.item.name))}`, r.rows.length ? `<table class="fit"><thead><tr><th>Pessoa</th><th>Unidade</th><th style="width:150px">Visto</th><th style="width:80px">Aberturas</th><th style="width:130px">Último acesso</th></tr></thead><tbody>
+    ${r.rows.map(x => `<tr><td><b class="ell">${esc(x.user_name)}</b></td><td class="small"><span class="ell">${esc(x.unit_name || "Franqueadora")}</span></td>
+      <td><div class="bar" style="height:6px;margin:0 0 3px"><i class="${x.pct >= 90 ? "ok" : ""}" style="width:${x.pct}%"></i></div><span class="small">${x.pct}%${vid && x.secs ? ` · ${mmss(x.secs)}` : ""}</span></td>
+      <td class="small">${x.opens}</td><td class="small muted">${fmtDate(x.last_at)}</td></tr>`).join("")}</tbody></table>` : '<div class="empty">Ninguém abriu este arquivo ainda.</div>');
+}
+async function libPeopleHtml() {
+  const r = await api("/lib-report").catch(() => null); if (!r) return "";
+  return `<div class="card" style="margin-top:14px"><div class="row" style="justify-content:space-between;align-items:baseline;margin-bottom:8px"><h3>${IC.eye} Acompanhamento da rede</h3><span class="small muted">${r.files} arquivo(s) na Biblioteca · % de tudo que existe nela · clique na pessoa para ver arquivo por arquivo</span></div>
+    ${r.rows.length ? `<table class="fit"><thead><tr><th>Pessoa</th><th>Unidade</th><th style="width:28%">Visto do total</th><th style="width:90px">Abertos</th><th style="width:100px">Concluídos</th><th style="width:90px">Tempo</th><th style="width:110px">Último acesso</th></tr></thead><tbody>
+    ${r.rows.map(x => `<tr data-pu="${x.user_id}" style="cursor:pointer"><td><b class="ell">${esc(x.user_name)}</b></td><td class="small"><span class="ell">${esc(x.unit_name || "Franqueadora")}</span></td>
+      <td><div class="row" style="gap:8px;align-items:center"><div class="bar" style="flex:1;height:8px;margin:0"><i class="${x.pct >= 90 ? "ok" : ""}" style="width:${x.pct}%"></i></div><b style="width:40px;text-align:right">${x.pct}%</b></div></td>
+      <td class="small">${x.opened} de ${r.files}</td><td class="small">${x.done}</td><td class="small">${x.secs ? mmss(x.secs) : "—"}</td><td class="small muted">${x.last_at ? fmtDate(x.last_at) : "nunca"}</td></tr>`).join("")}</tbody></table>` : '<div class="empty">Nenhuma pessoa cadastrada.</div>'}</div>`;
+}
+async function libPerson(uid) {
+  const r = await api(`/lib-report/${uid}`);
+  openModal(`${IC.eye} ${esc(r.user.name)} <span class="sub">${esc(r.user.unit_name || "Franqueadora")}</span>`, r.items.length ? `<table class="fit"><thead><tr><th>Arquivo</th><th style="width:170px">Visto</th><th style="width:110px">Último acesso</th></tr></thead><tbody>
+    ${r.items.map(x => `<tr><td><span class="small muted ell">${esc(x.path.join(" › "))}</span><b class="ell">${esc(libBase(x.name))}</b></td>
+      <td><div class="bar" style="height:6px;margin:0 0 3px"><i class="${(x.pct || 0) >= 90 ? "ok" : ""}" style="width:${x.pct || 0}%"></i></div><span class="small">${x.pct == null ? "não abriu" : x.pct + "%"}${x.secs ? ` · ${mmss(x.secs)}` : ""}</span></td>
+      <td class="small muted">${x.last_at ? fmtDate(x.last_at) : "—"}</td></tr>`).join("")}</tbody></table>` : '<div class="empty">A Biblioteca está vazia.</div>');
+}
+async function libReport() { const h = await libPeopleHtml(); const bg = openModal(`${IC.eye} Visualizações da Biblioteca`, h); bg.querySelectorAll("[data-pu]").forEach(t => t.onclick = () => libPerson(+t.dataset.pu)); }
 
 /* enviar arquivos ou uma pasta inteira (mantém nomes e subpastas) */
 function libPlan(files, isDir) {
