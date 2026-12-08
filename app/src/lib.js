@@ -53,7 +53,7 @@ route("POST", "/lib/folders", (ctx) => {
 route("POST", "/lib/files", (ctx) => {
   manage(ctx); const parent = pid(ctx.body.folder_id); const name = cleanName(ctx.body.name); const fid = Number(ctx.body.file_id);
   if (!name || !fid) bad("Arquivo inválido.");
-  if (!get("select 1 from files where id=? and kind='lesson'", fid)) bad("Arquivo não encontrado.");
+  if (!get("select 1 from files where id=? and kind in ('lesson','sheet')", fid)) bad("Arquivo não encontrado.");
   const ex = get(`select * from lib_items where ${sameParent(parent)} and type='file' and name=?`, name);
   if (ex) { const old = ex.file_id; run("update lib_items set file_id=? where id=?", fid, ex.id); if (old && old !== fid) dropFile(old); return { id: ex.id, replaced: true }; }
   return { id: Number(run("insert into lib_items(parent_id,type,name,file_id,created_by) values(?,?,?,?,?)", parent, "file", name, fid, ctx.user.id).lastInsertRowid) };
@@ -86,6 +86,12 @@ route("POST", "/lib/:id/progress", (ctx) => {
   need(ctx, "university", 0);
   const it = get("select i.*, f.mime, f.pages from lib_items i join files f on f.id=i.file_id where i.id=? and i.type='file'", ctx.params.id); if (!it) throw new HttpError(404, "Arquivo não encontrado.");
   const video = /^(video|audio)\//.test(it.mime || "");
+  if (it.mime && /sheet|excel|csv/.test(it.mime)) { // planilha: baixou = 100%
+    const ex = get("select 1 from lib_progress where user_id=? and item_id=?", ctx.user.id, it.id);
+    if (ex) run("update lib_progress set pct=100, opens=opens+1, last_at=datetime('now') where user_id=? and item_id=?", ctx.user.id, it.id);
+    else run("insert into lib_progress(user_id,item_id,kind,seen,total,pct) values(?,?,'sheet','1',1,100)", ctx.user.id, it.id);
+    return { pct: 100, secs: 0 };
+  }
   const b = ctx.body || {};
   const total = video ? Math.max(1, Math.ceil(Number(b.duration || 0) / BUCKET)) : Math.max(1, Number(it.pages || b.pages || 1));
   if (!Number.isFinite(total) || total > 20000) bad("Duração inválida.");

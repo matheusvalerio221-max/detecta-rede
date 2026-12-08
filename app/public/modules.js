@@ -312,11 +312,13 @@ const _sec = views.sec; views.sec = async () => { await _sec(); await mailCard()
    UNIVERSIDADE › BIBLIOTECA — pastas e arquivos iguais ao computador
    ===================================================================== */
 const LIB_SKIP = /\.(md|cdr|zip|rar|7z|db|ini|lnk|tmp|exe|psd|ai)$/i;
-const LIB_OFFICE = /\.(pptx?|docx?|xlsx?|xlsm)$/i;
+const LIB_OFFICE = /\.(pptx?|docx?)$/i;
+const LIB_SHEET = /\.(xlsx|xls|xlsm|csv)$/i; // planilhas: o franqueado pode baixar
+const isSheet = it => it.type === "file" && /sheet|excel|csv/.test(it.mime || "");
 const LIB_OK = /\.(pdf|mp4|webm|mov|mp3|jpe?g|png|webp|gif)$/i;
 const libBase = n => n.replace(/\.[^.]+$/, "");
-const libType = it => it.type === "folder" ? "Pasta de arquivos" : /^video\//.test(it.mime || "") ? "Vídeo" : /^audio\//.test(it.mime || "") ? "Áudio" : /^image\//.test(it.mime || "") ? "Imagem" : /pdf/.test(it.mime || "") ? "Documento PDF" : "Arquivo";
-const libIcon = it => it.type === "folder" ? `<span class="li-ic fo">${IC.folder}</span>` : /^video\//.test(it.mime || "") ? `<span class="li-ic vi">${IC.video}</span>` : /^image\//.test(it.mime || "") ? `<span class="li-ic im">${IC.cam}</span>` : `<span class="li-ic pd">${IC.file}</span>`;
+const libType = it => it.type === "folder" ? "Pasta de arquivos" : isSheet(it) ? "Planilha Excel · pode baixar" : /^video\//.test(it.mime || "") ? "Vídeo" : /^audio\//.test(it.mime || "") ? "Áudio" : /^image\//.test(it.mime || "") ? "Imagem" : /pdf/.test(it.mime || "") ? "Documento PDF" : "Arquivo";
+const libIcon = it => it.type === "folder" ? `<span class="li-ic fo">${IC.folder}</span>` : isSheet(it) ? `<span class="li-ic xl">${IC.dl}</span>` : /^video\//.test(it.mime || "") ? `<span class="li-ic vi">${IC.video}</span>` : /^image\//.test(it.mime || "") ? `<span class="li-ic im">${IC.cam}</span>` : `<span class="li-ic pd">${IC.file}</span>`;
 const libSize = n => !n ? "" : n >= 1073741824 ? (n / 1073741824).toFixed(1) + " GB" : n >= 1048576 ? Math.round(n / 1048576) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB";
 const libSort = (a, b) => (a.type === b.type ? 0 : a.type === "folder" ? -1 : 1) || a.name.localeCompare(b.name, "pt", { numeric: true, sensitivity: "base" });
 
@@ -338,7 +340,7 @@ async function libView(body) {
   </div>`;
   const go = id => { state.libFolder = id || null; loadView(); };
   body.querySelectorAll("[data-go]").forEach(b => b.onclick = () => go(b.dataset.go ? +b.dataset.go : null));
-  body.querySelectorAll("[data-open]").forEach(b => b.onclick = () => { const it = items.find(x => x.id === +b.dataset.open); if (it.type === "folder") go(it.id); else libOpen(it, items.filter(x => x.type === "file"), d); });
+  body.querySelectorAll("[data-open]").forEach(b => b.onclick = () => { const it = items.find(x => x.id === +b.dataset.open); if (it.type === "folder") go(it.id); else if (isSheet(it)) libSheet(it); else libOpen(it, items.filter(x => x.type === "file" && !isSheet(x)), d); });
   body.querySelectorAll("[data-ren]").forEach(b => b.onclick = async () => { const it = items.find(x => x.id === +b.dataset.ren); const n = prompt("Novo nome:", it.name); if (!n || n === it.name) return; await api(`/lib/${it.id}`, { method: "PATCH", body: { name: n } }); loadView(); });
   body.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => { const it = items.find(x => x.id === +b.dataset.del); if (!confirm(`Excluir "${it.name}"${it.type === "folder" ? " e tudo que está dentro" : ""}? Não dá para desfazer.`)) return; await api(`/lib/${it.id}`, { method: "DELETE" }); toast("Excluído."); loadView(); });
   if (d.can_manage && !parent) { body.insertAdjacentHTML("beforeend", await libPeopleHtml()); body.querySelectorAll("[data-pu]").forEach(t => t.onclick = () => libPerson(+t.dataset.pu)); }
@@ -350,7 +352,12 @@ async function libView(body) {
 }
 
 const mmss = n => { n = Math.max(0, Math.round(n || 0)); const h = Math.floor(n / 3600), m = Math.floor(n % 3600 / 60), x = n % 60; return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(x).padStart(2, "0"); };
-const libPctCell = it => { const p = it.my_pct || 0; const tone = p >= 90 ? "ok" : p > 0 ? "" : "";
+async function libSheet(it) { // planilha: baixa o arquivo original e registra
+  const a = document.createElement("a"); a.href = `/api/files/${it.file_id}?dl=1`; a.download = it.name; document.body.appendChild(a); a.click(); a.remove();
+  await fetch(`/api/lib/${it.id}/progress`, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: "{}" }).catch(() => {});
+  toast("Baixando a planilha…"); setTimeout(loadView, 800);
+}
+const libPctCell = it => { if (isSheet(it)) return `<span class="small ${it.my_pct ? "" : "muted"}">${it.my_pct ? `${IC.check} baixada` : "não baixada"}</span>`; const p = it.my_pct || 0; const tone = p >= 90 ? "ok" : p > 0 ? "" : "";
   return `<div class="small" title="${it.my_pct == null ? "Ainda não aberto" : `Você viu ${p}%${it.my_secs ? ` (${mmss(it.my_secs)})` : ""}`}"><div class="bar" style="height:6px;margin:0 0 3px"><i class="${tone}" style="width:${p}%"></i></div><span class="muted">${it.my_pct == null ? "não aberto" : p >= 90 ? `${IC.check} ${p}%` : p + "%"}</span></div>`; };
 
 /* visualizar um arquivo (mesma proteção das aulas: sem download, marca d'água) e contar quanto foi visto */
@@ -451,6 +458,8 @@ function libPlan(files, isDir) {
     const r = rel(f), name = r.split("/").pop();
     if (name.startsWith("~$") || name.startsWith(".") || /^thumbs\.db$/i.test(name)) continue;
     if (LIB_SKIP.test(name)) { skipped.push([r, "formato ignorado"]); continue; }
+    if (LIB_SHEET.test(name)) { if (f.size > 60e6) { skipped.push([r, "planilha maior que 60 MB"]); continue; } send.push({ f, dirs: r.split("/").slice(0, -1), name, sheet: true }); continue; }
+    if (/\.pdf$/i.test(name) && [".xlsx", ".xls", ".xlsm"].some(x => all.has(r.replace(/\.pdf$/i, x).toLowerCase()))) continue; // PDF de planilha: fica só o Excel (que pode baixar)
     if (LIB_OFFICE.test(name)) { const pdf = r.replace(/\.[^.]+$/, ".pdf").toLowerCase(); if (!all.has(pdf)) skipped.push([r, "Office sem PDF — salve como PDF"]); continue; } // já existe o PDF: mostra só ele
     if (!LIB_OK.test(name)) { skipped.push([r, "formato não suportado"]); continue; }
     if (f.size > MAX_VIDEO) { skipped.push([r, "maior que 2 GB"]); continue; }
@@ -466,7 +475,7 @@ async function libUpload(files, parent, isDir) {
   const top = isDir ? (files[0].webkitRelativePath || "").split("/")[0] : null;
   const bg = openModal(`${IC.upl} Enviar para a Biblioteca`, `
     <p>${isDir ? `Pasta <b>${esc(top)}</b>: ` : ""}<b>${send.length}</b> arquivo(s) · ${libSize(total)}${skipped.length ? ` · <span class="muted">${skipped.length} ignorado(s)</span>` : ""}</p>
-    <p class="small muted">Os nomes e as subpastas ficam iguais aos do computador. PowerPoint, Word e Excel entram pela versão em PDF que está ao lado deles. Arquivos que já estão na Biblioteca com o mesmo nome e tamanho são pulados.</p>
+    <p class="small muted">Os nomes e as subpastas ficam iguais aos do computador. PowerPoint e Word entram pela versão em PDF que está ao lado deles. Planilhas Excel entram como Excel, e o franqueado pode baixar. Arquivos que já estão na Biblioteca com o mesmo nome e tamanho são pulados.</p>
     ${skipped.length ? `<details class="small"><summary class="muted">Ver ignorados</summary><div class="muted" style="max-height:140px;overflow:auto">${skipped.map(([r, why]) => `${esc(r)} — ${why}`).join("<br>")}</div></details>` : ""}
     <div id="libProg" style="margin-top:10px"></div>`, `<button type="button" class="btn p" id="libGo" ${send.length ? "" : "disabled"}>Enviar</button>`);
   bg.querySelector("#libGo").onclick = async () => {
@@ -476,13 +485,13 @@ async function libUpload(files, parent, isDir) {
     const ensure = async dirs => { let p = parent; for (let i = 0; i < dirs.length; i++) { const k = dirs.slice(0, i + 1).join("/"); if (!folderIds.has(k)) folderIds.set(k, (await api("/lib/folders", { method: "POST", body: { parent_id: p, name: dirs[i] } })).id); p = folderIds.get(k); } return p; };
     const existing = async fid => { const k = String(fid); if (!listing.has(k)) listing.set(k, (await api(`/lib${fid ? `?parent=${fid}` : ""}`)).items.filter(i => i.type === "file")); return listing.get(k); };
     for (let n = 0; n < send.length; n++) {
-      const { f, dirs, name } = send[n];
+      const { f, dirs, name, sheet } = send[n];
       const paint = p => { pr.innerHTML = `<div class="small">${n + 1} de ${send.length} · ${esc([...dirs, name].join(" › "))}</div><div class="bar" style="margin:6px 0"><i style="width:${Math.round((done + f.size * p / 100) / Math.max(1, total) * 100)}%"></i></div><div class="small muted">${libSize(done + f.size * p / 100)} de ${libSize(total)} · arquivo atual ${p}%</div>`; };
       paint(0);
       try {
         const fid = await ensure(dirs);
         if ((await existing(fid)).some(i => i.name === name && i.size === f.size)) { skip++; done += f.size; continue; }
-        const up = await uploadFile(f, "lesson", null, MAX_VIDEO, paint);
+        const up = await uploadFile(f, sheet ? "sheet" : "lesson", null, MAX_VIDEO, paint);
         if (!up) { fails.push(name); done += f.size; continue; }
         await api("/lib/files", { method: "POST", body: { folder_id: fid, name, file_id: up.id } }); ok++;
       } catch (e) { fails.push(name); }

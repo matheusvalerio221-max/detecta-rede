@@ -24,6 +24,8 @@ const num = (v, d = 0) => Number.isFinite(parseFloat(v)) ? parseFloat(v) : d;
 const ALLOWED = { "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif", "application/pdf": ".pdf" };
 const ALLOWED_LESSON = { ...ALLOWED, "video/mp4": ".mp4", "video/webm": ".webm", "video/quicktime": ".mov", "audio/mpeg": ".mp3", "application/octet-stream": "" };
 const OFFICE_EXT = ["pptx", "ppt", "docx", "doc", "xlsx", "xls"];
+/* Biblioteca: planilhas que o franqueado PODE baixar (decisão da franqueadora) */
+const SHEET_EXT = { xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", xls: "application/vnd.ms-excel", xlsm: "application/vnd.ms-excel.sheet.macroEnabled.12", csv: "text/csv" };
 const EXT_MIME = { pdf: "application/pdf", mp4: "video/mp4", webm: "video/webm", mov: "video/quicktime", mp3: "audio/mpeg", jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp", gif: "image/gif",
   pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation", ppt: "application/vnd.ms-powerpoint", docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", doc: "application/msword", xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", xls: "application/vnd.ms-excel" };
 function fileAccess(ctx, f) {
@@ -31,6 +33,7 @@ function fileAccess(ctx, f) {
     const r = get("select r.unit_id from checklist_answers a join checklist_runs r on r.id=a.run_id where a.id=?", f.ref_id);
     if (!r) throw new HttpError(404, "Arquivo órfão."); scoped(ctx, r.unit_id);
   } else if (f.kind === "lesson") { if (!canManageUni(ctx)) throw new HttpError(403, "Download não permitido. Assista ao material dentro da plataforma."); }
+  else if (f.kind === "sheet") { need(ctx, "university", 0); if (!canManageUni(ctx) && !libHasFile(f.id)) throw new HttpError(404, "Planilha não encontrada."); }
   else throw new HttpError(403, "Sem acesso.");
 }
 /* ---- Proteção dos materiais da Universidade ----
@@ -71,7 +74,16 @@ route("GET", "/lm-status/:id", (ctx) => { const f = lessonFileFor(ctx, ctx.param
 route("POST", "/lm/:id/reprocess", (ctx) => { if (!canManageUni(ctx)) throw new HttpError(403, "Sem permissão."); enqueueMedia(int(ctx.params.id)); });
 
 route("POST", "/files", (ctx) => {
-  const kind = ctx.query.kind; if (!["answer", "lesson"].includes(kind)) bad("Tipo de arquivo inválido.");
+  const kind = ctx.query.kind; if (!["answer", "lesson", "sheet"].includes(kind)) bad("Tipo de arquivo inválido.");
+  if (kind === "sheet") { // planilha para download na Biblioteca
+    need(ctx, "university", 1); onlyHQ(ctx);
+    const ext = decodeURIComponent(ctx.query.filename || "").split(".").pop().toLowerCase(); if (!SHEET_EXT[ext]) bad("Envie uma planilha Excel (.xlsx, .xls, .xlsm) ou CSV.");
+    if (!ctx.rawFile?.size) bad("Arquivo vazio."); if (ctx.rawFile.size > 60e6) bad("Planilha muito grande (máx. 60 MB).");
+    const filename = decodeURIComponent(ctx.query.filename || "planilha").replace(/[\\/:*?"<>|]/g, "_").slice(0, 120); const stored = crypto.randomUUID() + "." + ext;
+    fs.copyFileSync(ctx.rawFile.path, path.join(UPLOAD_DIR, stored));
+    const r = run("insert into files(kind,ref_id,user_id,filename,mime,size,stored,proc_status) values(?,?,?,?,?,?,?,?)", "sheet", null, ctx.user.id, filename, SHEET_EXT[ext], ctx.rawFile.size, stored, "pronto");
+    return get("select id,kind,ref_id,filename,mime,size,created_at,proc_status from files where id=?", r.lastInsertRowid);
+  }
   let mime = (ctx.headers["content-type"] || "").split(";")[0].trim().toLowerCase();
   const allowed = kind === "lesson" ? ALLOWED_LESSON : ALLOWED;
   const extOf = decodeURIComponent(ctx.query.filename || "").split(".").pop().toLowerCase();
