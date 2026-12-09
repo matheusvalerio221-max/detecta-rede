@@ -396,6 +396,35 @@ const IA_VIEWS = {
       <div class="card"><h3>Materiais mais usados nas respostas</h3>${s.top_sources?.length ? s.top_sources.map(t => `<div class="pl"><div class="pl-h"><b class="ell">${esc(t.title)}</b><span class="pl-v n">${t.n}</span></div></div>`).join("") : '<div class="empty small">Sem dados ainda.</div>'}
         <p class="small muted">Respostas "não encontrado": <b>${s.not_found ?? 0}</b> em 30 dias. Cada uma mostra um assunto que falta nos manuais.</p></div></div>`;
   },
+  cost: async (el) => {
+    const u = await api("/ia/usage");
+    const brl = (v) => (v || 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL", minimumFractionDigits: 2, maximumFractionDigits: v && Math.abs(v) < 1 ? 4 : 2 });
+    const usd = (v, d = 2) => "US$ " + (v || 0).toLocaleString("pt-BR", { minimumFractionDigits: d, maximumFractionDigits: d });
+    const pct = u.credit_usd ? Math.min(100, u.spent_usd / u.credit_usd * 100) : 0;
+    const max = Math.max(...u.days.map(d => d.brl), 0.0001);
+    const prov = { claude: "Claude (Anthropic) — pago", groq: "Groq — grátis (reserva)", nenhuma: "nenhuma chave configurada" };
+    const when = u.fx.when ? new Date(String(u.fx.when).replace(" ", "T")).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" }) : "—";
+    el.innerHTML = `${u.alert ? `<div class="card" style="border-left:4px solid #d64545;margin-bottom:14px"><b>Atenção:</b> o gasto do mês (${brl(u.month.brl)}) passou do limite de aviso de ${brl(u.alert_brl)}.</div>` : ""}
+      <div class="grid g4">${tile("$", "Dólar hoje", u.fx.rate ? "R$ " + u.fx.rate.toLocaleString("pt-BR", { minimumFractionDigits: 4, maximumFractionDigits: 4 }) : "—", `${esc(u.fx.src)} · ${esc(when)}`, "t-navy")}
+        ${tile("☀", "Gasto hoje", brl(u.today.brl), `${usd(u.today.usd, 4)} · ${u.today.answers} respostas`, "t-blue")}
+        ${tile("▦", "Gasto no mês", brl(u.month.brl), `${usd(u.month.usd, 4)} · ${u.month.answers} respostas`, u.alert ? "t-amber" : "t-green")}
+        ${tile("≈", "Custo por resposta", brl(u.avg_usd * u.fx.rate), usd(u.avg_usd, 5) + " (média de 30 dias)", "t-navy")}</div>
+      <div class="card" style="margin-top:16px"><h3>Saldo estimado <span class="sub"><button class="btn s" id="cuEd">Ajustar crédito e aviso</button></span></h3>
+        <div style="display:flex;gap:24px;flex-wrap:wrap;align-items:flex-end"><div><div class="small muted">Restante</div><div style="font-size:28px;font-weight:700">${usd(u.balance_usd)}</div><div class="small">${brl(u.balance_brl)} no câmbio de hoje</div></div>
+          <div class="small" style="line-height:1.7">Crédito colocado: <b>${usd(u.credit_usd)}</b> em ${esc(u.since.split("-").reverse().join("/"))}<br>Gasto desde então: <b>${usd(u.spent_usd, 4)}</b><br>Duração no ritmo atual: <b>${u.months_left == null ? "sem uso ainda" : u.months_left > 24 ? "mais de 2 anos" : u.months_left.toFixed(1).replace(".", ",") + " meses"}</b></div></div>
+        <div style="height:10px;background:#e8edf3;border-radius:6px;margin-top:14px;overflow:hidden"><div style="height:100%;width:${pct}%;background:${pct > 80 ? "#d64545" : "#2f9e6e"}"></div></div>
+        <p class="small muted" style="margin:8px 0 0">Estimativa feita pelo sistema a partir do uso registrado. O saldo oficial fica em platform.claude.com › Billing. IA em uso agora: <b>${esc(prov[u.active] || u.active)}</b>.</p></div>
+      <div class="card" style="margin-top:16px"><h3>Últimos 30 dias <span class="sub">gasto por dia em R$</span></h3>
+        ${u.days.length ? `<div style="display:flex;align-items:flex-end;gap:3px;height:120px">${u.days.map(d => `<div title="${esc(d.day.split("-").reverse().join("/"))}: ${brl(d.brl)} · ${d.answers} respostas" style="flex:1;min-width:4px;max-width:28px;background:#2b6cb0;border-radius:3px 3px 0 0;height:${Math.max(2, d.brl / max * 100)}%"></div>`).join("")}</div>
+          <div class="small muted" style="display:flex;justify-content:space-between;margin-top:4px"><span>${esc(u.days[0].day.split("-").reverse().join("/"))}</span><span>${esc(u.days.at(-1).day.split("-").reverse().join("/"))}</span></div>` : `<div class="empty"><p>Nenhum uso registrado ainda.</p></div>`}</div>
+      ${u.providers.length ? `<div class="card" style="margin-top:16px"><h3>Uso no mês por modelo</h3><div class="tw"><table class="fit"><tr><th>Modelo</th><th>Chamadas</th><th>Tokens (entrada / saída)</th><th>Custo</th></tr>
+        ${u.providers.map(p => `<tr><td>${esc(p.model)}</td><td>${p.calls}</td><td>${(p.in_tok || 0).toLocaleString("pt-BR")} / ${(p.out_tok || 0).toLocaleString("pt-BR")}</td><td>${p.usd ? usd(p.usd, 4) + " · " + brl(p.usd * u.fx.rate) : "grátis"}</td></tr>`).join("")}</table></div></div>` : ""}`;
+    el.querySelector("#cuEd").onclick = () => modal("Crédito e aviso de gasto", `<div class="fg"><div class="grid g2"><div><label class="f">Crédito colocado (US$)</label><input class="in" name="credit_usd" type="number" step="0.01" min="0" value="${u.credit_usd}"></div>
+        <div><label class="f">Data em que colocou</label><input class="in" name="since" type="date" value="${esc(u.since)}"></div></div>
+        <div><label class="f">Avisar quando o gasto do mês passar de (R$)</label><input class="in" name="alert_brl" type="number" step="1" min="0" value="${u.alert_brl}"></div>
+        <p class="small muted">Ao colocar mais crédito na Anthropic, some o valor novo ao que ainda resta e atualize a data.</p></div>`,
+      async (o) => { await api("/ia/usage", { method: "PUT", body: { credit_usd: o.credit_usd, since: o.since, alert_brl: o.alert_brl } }); toast("Salvo"); loadView(); });
+  },
   test: async (el, head) => {
     el.innerHTML = `<div class="card"><h3>Testar a assistente <span class="sub">sem WhatsApp: veja a resposta que ela daria</span></h3><form id="iaT" class="row"><input class="in" name="q" placeholder="Ex.: qual a garantia para cupim de solo?" style="flex:1;min-width:220px"><button class="btn p">Perguntar</button></form><div id="iaTr"></div>${head.st.groq ? "" : '<div class="warnbox" style="margin-top:10px">Falta a chave do Groq no servidor. Rode o comando de instalação da assistente na VPS.</div>'}</div>`;
     el.querySelector("#iaT").onsubmit = async e => { e.preventDefault(); const q = e.target.q.value.trim(); if (!q) return; const out = el.querySelector("#iaTr"); out.innerHTML = '<p class="small muted">Consultando…</p>';
@@ -445,14 +474,14 @@ views.kb = async () => {
       openModal(esc(d.title), `<p class="small muted">${ch.length} trechos lidos. É isso que a assistente consegue consultar.</p><div class="kbr" style="max-height:60vh;overflow:auto">${ch.map(c => `<div class="kbi"><div class="small muted">${c.ord + 1}${c.ref ? " · " + esc(c.ref) : ""}</div><div class="kbs" style="white-space:pre-wrap">${esc(c.text)}</div></div>`).join("")}</div>`); }); });
   if (st.lendo) setTimeout(() => { if (state.view === "kb") loadView(); }, 4000);
 };
-const IA_TABS = [["cfg", "Configuração"], ["groups", "Grupos"], ["queue", "Fila de dúvidas"], ["conv", "Conversas"], ["stats", "Indicadores"], ["test", "Testar"]];
+const IA_TABS = [["cfg", "Configuração"], ["groups", "Grupos"], ["queue", "Fila de dúvidas"], ["conv", "Conversas"], ["stats", "Indicadores"], ["cost", "Custos da IA"], ["test", "Testar"]];
 async function iaHead() {
   const [st, s] = await Promise.all([api("/wa/status").catch(() => ({ state: "erro" })), api("/wa/stats").catch(() => ({}))]);
   const on = st.state === "open"; const tab = state.iaTab || "cfg";
   const label = on ? "Conectado" : !st.configured ? "Falta configurar" : st.state === "none" ? "Não conectado" : st.state === "connecting" ? "Aguardando QR Code" : st.state.startsWith("error") ? "Sem resposta" : "Desconectado";
   return { st, s, html: `<div class="hd"><div><div class="eyebrow">WhatsApp dos franqueados</div><h2>Assistente IA</h2><p>Responde as dúvidas dos franqueados com base na Central de Conhecimento. Quando não souber, ou o assunto exigir uma pessoa, avisa os responsáveis.</p></div>
     <div class="act">${st.configured ? (on ? `<button class="btn" id="waOff">Desconectar</button>` : `<button class="btn p" id="waOn">${IC.wa} Conectar WhatsApp</button>`) : ""}</div></div>
-    <div class="grid g4">${tile(IC.wa, "WhatsApp da assistente", label, !st.configured ? "rode o comando de instalação na VPS" : !st.groq ? "falta a chave do Groq" : on ? "respondendo os franqueados" : "clique em Conectar e leia o QR Code", on ? "t-green" : "t-amber")}
+    <div class="grid g4">${tile(IC.wa, "WhatsApp da assistente", label, !st.configured ? "rode o comando de instalação na VPS" : !st.groq && !st.claude ? "falta a chave da IA" : on ? "respondendo os franqueados" : "clique em Conectar e leia o QR Code", on ? "t-green" : "t-amber")}
       ${tile(IC.alert, "Fila de dúvidas", s.open_queue ?? "—", s.late_queue ? `<b class="tbad">${s.late_queue} fora do prazo</b>` : "prazo: 4 horas úteis", "t-blue")}
       ${tile(IC.check, "Resolvidas pela IA", s.resolved_pct != null ? s.resolved_pct + "%" : "—", `${s.total || 0} conversas em 30 dias`, "t-green")}
       ${tile(IC.star, "Avaliação \"Sim\"", s.rating_yes_pct != null ? s.rating_yes_pct + "%" : "—", `${s.rated || 0} avaliações`, "t-navy")}</div>

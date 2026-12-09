@@ -14,7 +14,11 @@ const EVO = (process.env.EVOLUTION_URL || "http://detecta-rede-evolution-1:8080"
 const APP_URL = (process.env.APP_INTERNAL_URL || "http://detecta-rede-app-1:3000").replace(/\/$/, "");
 const EVO_KEY = process.env.EVOLUTION_KEY || "";
 const GROQ_KEY = process.env.GROQ_API_KEY || "";
-const GROQ_MODEL = process.env.GROQ_MODEL || "llama-3.3-70b-versatile";
+const GROQ_MODEL = process.env.GROQ_MODEL || "openai/gpt-oss-120b";
+const GROQ_FALLBACK = process.env.GROQ_FALLBACK || "openai/gpt-oss-20b";
+const CLAUDE_KEY = process.env.ANTHROPIC_API_KEY || "";
+const CLAUDE_MODEL = process.env.CLAUDE_MODEL || "claude-haiku-5-5";
+const PRICE = { "claude-haiku-5-5": [0.10, 0.50] }; // US$ por milhão de tokens (entrada, saída) até 100 mil tokens; acima disso a Anthropic cobra 5x
 const INSTANCE = process.env.EVOLUTION_INSTANCE || "detecta-assistente";
 const HOOK_TOKEN = crypto.createHash("sha256").update("wa:" + (process.env.JWT_SECRET || "dev")).digest("hex").slice(0, 32);
 const onlyHQ = (ctx, edit) => { if (!isNetwork(ctx.user) || (edit && !can(ctx.user, "users", 2))) throw new HttpError(403, "Apenas a franqueadora."); };
@@ -36,6 +40,9 @@ export function initWhatsapp() {
   `);
   try { db.exec("ALTER TABLE wa_escalations ADD COLUMN answered_name TEXT"); } catch {}
   try { db.exec("ALTER TABLE wa_escalations ADD COLUMN via TEXT"); } catch {}
+  db.exec(`CREATE TABLE IF NOT EXISTS ai_usage (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL DEFAULT (datetime('now')), provider TEXT, model TEXT, purpose TEXT,
+    in_tok INTEGER, out_tok INTEGER, usd REAL NOT NULL DEFAULT 0, rate REAL, brl REAL NOT NULL DEFAULT 0); CREATE INDEX IF NOT EXISTS idx_ai_usage_at ON ai_usage(at);`);
+  usdBrl().catch(() => {}); setInterval(() => usdBrl().catch(() => {}), 3600e3);
   setInterval(() => { askRatings().catch(e => console.error("wa rating", e.message)); }, 60e3);
 }
 
@@ -58,19 +65,64 @@ const EVO_SETTINGS = { rejectCall: false, msgCall: "", groupsIgnore: false, alwa
 const applySettings = () => evo(`/settings/set/${INSTANCE}`, "POST", EVO_SETTINGS).catch(e => console.error("wa settings", e.message));
 async function state() { try { const j = await evo(`/instance/connectionState/${INSTANCE}`); return j?.instance?.state || j?.state || "close"; } catch (e) { return e.status === 404 ? "none" : "error:" + e.message; } }
 
-/* ---------- Groq ---------- */
+/* ---------- cotação do dólar (AwesomeAPI; reserva: PTAX do Banco Central) ---------- */
+const setting = (k) => get("select value from settings where key=?", k)?.value;
+const setSetting = (k, v) => run("insert into settings(key,value) values(?,?) on conflict(key) do update set value=excluded.value", k, String(v));
+let fx = null;
+async function usdBrl(force) {
+  if (!force && fx && Date.now() - fx.ts < 3600e3) return fx;
+  try {
+    const j = await fetch("https://economia.awesomeapi.com.br/json/last/USD-BRL", { signal: AbortSignal.timeout(8000) }).then(r => r.json());
+    const v = Number(j?.USDBRL?.bid); if (v > 1) { fx = { rate: v, src: "AwesomeAPI (comercial)", when: j.USDBRL.create_date, ts: Date.now() }; setSetting("fx_last", JSON.stringify(fx)); return fx; }
+  } catch (e) { console.error("fx awesome", e.message); }
+  try {
+    for (let d = 0; d < 7; d++) {
+      const t = new Date(Date.now() - 3 * 3600e3 - d * 864e5), ds = `${String(t.getUTCMonth() + 1).padStart(2, "0")}-${String(t.getUTCDate()).padStart(2, "0")}-${t.getUTCFullYear()}`;
+      const j = await fetch(`https://olinda.bcb.gov.br/olinda/servico/PTAX/versao/v1/odata/CotacaoDolarDia(dataCotacao=@dataCotacao)?@dataCotacao='${ds}'&$format=json`, { signal: AbortSignal.timeout(8000) }).then(r => r.json());
+      const v = j?.value?.at(-1); if (v?.cotacaoVenda > 1) { fx = { rate: v.cotacaoVenda, src: "PTAX Banco Central", when: v.dataHoraCotacao, ts: Date.now() }; setSetting("fx_last", JSON.stringify(fx)); return fx; }
+    }
+  } catch (e) { console.error("fx bcb", e.message); }
+  if (!fx) { try { fx = JSON.parse(setting("fx_last") || "null"); } catch {} }
+  return fx || { rate: 0, src: "indisponível", when: null, ts: 0 };
+}
+function logUsage(provider, model, purpose, inTok, outTok) {
+  const p = PRICE[model] || [0, 0], k = inTok > 100000 ? 5 : 1, usd = (inTok * p[0] + outTok * p[1]) * k / 1e6, rate = fx?.rate || 0;
+  try { run("insert into ai_usage(provider, model, purpose, in_tok, out_tok, usd, rate, brl) values(?,?,?,?,?,?,?,?)", provider, model, purpose, inTok | 0, outTok | 0, usd, rate, usd * rate); } catch (e) { console.error("ai_usage", e.message); }
+}
+
+/* ---------- Claude (principal, quando houver ANTHROPIC_API_KEY) ---------- */
+async function claudeChat(messages, maxTokens, purpose) {
+  const system = messages.filter(m => m.role === "system").map(m => m.content).join("\n\n"), msgs = [];
+  for (const m of messages.filter(m => m.role !== "system")) { const role = m.role === "assistant" ? "assistant" : "user"; if (msgs.length && msgs.at(-1).role === role) msgs.at(-1).content += "\n\n" + m.content; else msgs.push({ role, content: String(m.content || "") }); }
+  if (msgs[0]?.role !== "user") msgs.unshift({ role: "user", content: "(início da conversa)" });
+  let last;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const r = await fetch("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "x-api-key": CLAUDE_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+      body: JSON.stringify({ model: CLAUDE_MODEL, max_tokens: Math.max(maxTokens, 10), temperature: 0.2, system, messages: msgs }), signal: AbortSignal.timeout(45000) });
+    const j = await r.json().catch(() => ({}));
+    if (r.ok) { logUsage("claude", CLAUDE_MODEL, purpose, j.usage?.input_tokens || 0, j.usage?.output_tokens || 0); return (j.content || []).filter(c => c.type === "text").map(c => c.text).join("").trim(); }
+    last = new Error(j?.error?.message || `Claude ${r.status}`); console.error("claude", r.status, last.message);
+    if (r.status !== 429 && r.status !== 529 && r.status < 500) break;
+    await new Promise(ok => setTimeout(ok, 4000));
+  }
+  throw last;
+}
+
+/* ---------- IA: Claude primeiro; se falhar (sem saldo, fora do ar), Groq ---------- */
 async function groqChat(messages, maxTokens = 600, model = GROQ_MODEL) {
+  const purpose = maxTokens >= 100 ? "resposta" : "triagem";
+  if (CLAUDE_KEY) { try { return await claudeChat(messages, maxTokens, purpose); } catch (e) { console.error("claude falhou, usando Groq:", e.message); } }
   if (!GROQ_KEY) throw new Error("Falta GROQ_API_KEY no servidor.");
   let last;
   for (let attempt = 0; attempt < 3; attempt++) { // limite por minuto do Groq grátis: espera e tenta de novo; na última tentativa usa o modelo menor
-    const m = attempt === 2 ? "llama-3.1-8b-instant" : model;
+    const m = attempt === 2 ? GROQ_FALLBACK : model, oss = /gpt-oss/.test(m);
     try {
       const r = await fetch("https://api.groq.com/openai/v1/chat/completions", { method: "POST", headers: { Authorization: `Bearer ${GROQ_KEY}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ model: m, messages, temperature: 0.2, max_tokens: maxTokens }), signal: AbortSignal.timeout(45000) });
+        body: JSON.stringify({ model: m, messages, temperature: 0.2, max_tokens: oss ? maxTokens + 1500 : maxTokens, ...(oss ? { reasoning_effort: "low", include_reasoning: false } : {}) }), signal: AbortSignal.timeout(45000) });
       const j = await r.json().catch(() => ({}));
-      if (r.ok) return j.choices?.[0]?.message?.content?.trim() || "";
+      if (r.ok) { logUsage("groq", m, purpose, j.usage?.prompt_tokens || 0, j.usage?.completion_tokens || 0); return String(j.choices?.[0]?.message?.content || "").replace(/<think>[\s\S]*?<\/think>/g, "").trim(); }
       last = new Error(j?.error?.message || `Groq ${r.status}`); console.error("groq", r.status, last.message);
-      if (r.status !== 429 && r.status < 500) break;
+      if (r.status !== 429 && r.status < 500) { if (attempt < 2) { attempt = 1; continue; } break; } // modelo fora do ar/erro: pula direto pro reserva
       await new Promise(ok => setTimeout(ok, Math.min(20, Number(r.headers.get("retry-after")) || 4 * (attempt + 1)) * 1000));
     } catch (e) { last = e; console.error("groq", e.message); await new Promise(ok => setTimeout(ok, 3000)); }
   }
@@ -405,7 +457,7 @@ route("POST", "/wa/webhook", async (ctx) => {
 route("GET", "/wa/status", async (ctx) => {
   onlyHQ(ctx);
   const st = EVO_KEY ? await state() : "sem-config";
-  return { configured: !!EVO_KEY, groq: !!GROQ_KEY, state: st, instance: INSTANCE };
+  return { configured: !!EVO_KEY, groq: !!GROQ_KEY, claude: !!CLAUDE_KEY, state: st, instance: INSTANCE };
 });
 route("POST", "/wa/connect", async (ctx) => {
   onlyHQ(ctx, true);
@@ -424,6 +476,26 @@ route("POST", "/wa/test", async (ctx) => { // teste da resposta sem WhatsApp: si
   const c = hits.map((h, i) => `[${i + 1}] ${h.title}${h.ref ? " (" + h.ref + ")" : ""}:\n${h.text}`).join("\n\n");
   const ans = await groqChat([{ role: "system", content: SYSTEM("de teste") }, { role: "user", content: `TRECHOS DOS MATERIAIS:\n${c}\n\nPERGUNTA DO FRANQUEADO:\n${q}` }], 900);
   return { answer: ans, sources: srcList(hits) };
+});
+/* ---------- custos da IA ---------- */
+route("GET", "/ia/usage", async (ctx) => {
+  onlyHQ(ctx); const f = await usdBrl(), rate = f.rate || 0, L = "datetime(at,'-3 hours')";
+  const sum = (where, ...a) => get(`select coalesce(sum(usd),0) usd, coalesce(sum(brl),0) brl, count(case when purpose='resposta' then 1 end) answers, count(*) calls from ai_usage where ${where}`, ...a);
+  const today = sum(`date(${L})=date('now','-3 hours')`), month = sum(`strftime('%Y-%m',${L})=strftime('%Y-%m','now','-3 hours')`), d30 = sum(`at>=datetime('now','-30 days')`);
+  const credit = Number(setting("ai_credit_usd") || 99.36), since = setting("ai_credit_since") || "2026-12-09", alert = Number(setting("ai_alert_brl") || 50);
+  const spent = sum(`date(${L})>=?`, since), balance = Math.max(0, credit - spent.usd), daily = d30.usd / 30;
+  const days = all(`select date(${L}) day, sum(usd) usd, sum(brl) brl, count(case when purpose='resposta' then 1 end) answers from ai_usage where at>=datetime('now','-30 days') group by 1 order by 1`);
+  const prov = all(`select provider, model, count(*) calls, sum(in_tok) in_tok, sum(out_tok) out_tok, sum(usd) usd from ai_usage where strftime('%Y-%m',${L})=strftime('%Y-%m','now','-3 hours') group by 1,2 order by calls desc`);
+  return { fx: { rate, src: f.src, when: f.when }, active: CLAUDE_KEY ? "claude" : GROQ_KEY ? "groq" : "nenhuma", model: CLAUDE_KEY ? CLAUDE_MODEL : GROQ_MODEL,
+    today, month, avg_usd: d30.answers ? d30.usd / d30.answers : 0, credit_usd: credit, since, spent_usd: spent.usd, balance_usd: balance, balance_brl: balance * rate,
+    months_left: daily > 0 ? balance / (daily * 30) : null, alert_brl: alert, alert: month.brl > alert, days, providers: prov };
+});
+route("PUT", "/ia/usage", (ctx) => {
+  onlyHQ(ctx, true); const b = ctx.body || {};
+  if (b.credit_usd != null) { const v = Number(b.credit_usd); if (!(v >= 0)) bad("Valor de crédito inválido."); setSetting("ai_credit_usd", v); }
+  if (b.since != null) { if (!/^\d{4}-\d{2}-\d{2}$/.test(b.since)) bad("Data inválida."); setSetting("ai_credit_since", b.since); }
+  if (b.alert_brl != null) { const v = Number(b.alert_brl); if (!(v >= 0)) bad("Limite inválido."); setSetting("ai_alert_brl", v); }
+  return { ok: true };
 });
 route("GET", "/wa/conversations", (ctx) => {
   onlyHQ(ctx);
