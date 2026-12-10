@@ -70,6 +70,7 @@ const titles = Object.fromEntries(NAV.flatMap(g => g.items.map(([k, n]) => [k, n
 function render() {
   const root = $("#root");
   if (!state.me) { root.innerHTML = loginView(); bindLogin(); return; }
+  if (state.libLink) { const id = state.libLink; state.libLink = null; api(`/lib/${id}/info`).then(it => { state.uniTab = "lib"; state.libFolder = it.type === "folder" ? it.id : it.parent_id || null; state.libAutoOpen = it.type === "file" ? it.id : null; go("uni"); }).catch(() => toast("Esse material não está mais disponível.")); }
   root.innerHTML = `<div class="app">
     <aside class="sb" id="sb"><div class="logo"><div class="mark">D</div><div><b>Detecta Rede</b><small>Gestão da rede de franquias</small></div></div><div class="brand"><img src="/logo-detecta.png" alt="Detecta — Manejo e Controle Integrado de Pragas Urbanas"></div>
       ${NAV.map(g => { const items = g.items.filter(([k, , , mod]) => mod === "dash" || mod === "aval" || (mod === "soon" && isNet()) || can(mod)); return items.length ? `<div class="grp"><span>${g.g}</span>${items.map(([k, n, ic]) => `<button class="nav ${k === state.view ? "on" : ""}" data-k="${k}">${ic}<span>${k === "units" && !isNet() ? "Minha unidade" : n}</span>${state.counts?.[k] ? `<span class="cnt">${state.counts[k]}</span>` : ""}${NAV_SOON.includes(k) ? '<span class="soon">em breve</span>' : ""}</button>`).join("")}</div>` : ""; }).join("")}
@@ -425,6 +426,7 @@ views.sec = async () => {
 
 /* ---------- Boot ---------- */
 async function boot() {
+  const lk = location.hash.match(/lib=(\d+)/); if (lk) { state.libLink = +lk[1]; history.replaceState(null, "", location.pathname); } // link de material enviado pela assistente no WhatsApp
   const m = location.hash.match(/reset=([\w-]{20,})/);
   if (m) { state.resetToken = m[1]; state.authMode = "reset"; state.me = null; return render(); } // link do e-mail
   try { state.me = await api("/me"); } catch { state.me = null; }

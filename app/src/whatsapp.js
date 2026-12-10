@@ -291,6 +291,25 @@ async function isQuestion(t) {
 }
 const pending = new Map(); // junta mensagens seguidas da mesma pessoa (12 s) antes de responder
 const noMentions = (t) => String(t || "").replace(/\s*@\d{6,}[,:]?/g, "").replace(/\s{2,}/g, " ").trim();
+/* ---------- pedido de material ("me reenvia o vídeo de ...") → link do portal (o arquivo continua só para visualizar) ---------- */
+const MAT_RE = /\b(re)?(envi|mand|encaminh|pass|compartilh|link|cad[eê]|onde (est|fic|acho))\w*[\s\S]{0,80}\b(v[ií]deos?|pdf|manua(l|is)|arquivos?|materia(l|is)|apostilas?|planilhas?|aulas?|treinamentos?|documentos?|modelos?)\b/i;
+const MAT_SKIP = new Set("reenviar reenvia reenvie enviar envia envie mandar manda mande encaminhar encaminha encaminhe passar passa compartilhar link cade onde esta fica acho video videos pdf arquivo arquivos material materiais manual manuais apostila aula aulas treinamento documento modelo favor por poderia pode podem consegue conseguem consegui esse essa este esta isso aquele sobre explicativo explicando assistente detecta franqueadora ola oi bom boa dia tarde noite voce vcs pra para com uma uns umas dos das nos nas que tem ter novamente denovo".split(" "));
+const normTxt = (s) => String(s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^\w\s]/g, " ");
+export function findMaterials(q) {
+  const toks = [...new Set(normTxt(q).split(/\s+/).filter(w => w.length > 2 && !MAT_SKIP.has(w)).map(w => w.length > 4 ? w.replace(/(oes|aes|ns|s)$/, "") : w))];
+  if (!toks.length) return [];
+  let files = []; try { files = all("select i.id, i.name, f.mime from lib_items i left join files f on f.id=i.file_id where i.type='file'"); } catch { return []; }
+  const wantVideo = /v[ií]deo/i.test(q), wantPdf = /pdf|manual|apostila/i.test(q);
+  const need = Math.max(1, Math.ceil(toks.length * 0.6));
+  return files.map(f => { const n = normTxt(f.name); const score = toks.filter(t => n.includes(t)).length + (wantVideo && /^video\//.test(f.mime || "") ? 0.5 : 0) + (wantPdf && /pdf/.test(f.mime || "") ? 0.5 : 0); return { ...f, score }; })
+    .filter(f => f.score >= need).sort((a, b) => b.score - a.score || a.name.length - b.name.length).slice(0, 3);
+}
+function matReply(mats, H) {
+  const site = (setting("site_url") || "https://portaldofranqueado.detecta.com.br").replace(/\/$/, "");
+  const nm = (f) => f.name.replace(/\.[^.]+$/, "");
+  return H(`${mats.length > 1 ? "aqui estão os materiais" : "aqui está o material"}:\n\n${mats.map(f => `📎 *${nm(f)}*\n${site}/#lib=${f.id}`).join("\n\n")}\n\nO link abre no Portal do Franqueado (entre com o seu login) e lá você assiste ou lê direto.`);
+}
+
 export function handleGroup(gjid, phone, text, kind, pushName, quoted) {
   text = noMentions(text);
   const g = get("select * from wa_groups where jid=?", gjid);
@@ -380,18 +399,20 @@ async function groupQuestion(g, phone, t, kind, pushName, quoted) {
   if (!t) return; // figurinha, foto sem legenda etc.
   saveMsg(conv, "in", `[${name}] ${t}`, kind);
   if (!(await isQuestion(t))) return;
-  const first = String(name).split(" ")[0];
+  const first = (() => { const f = String(name || "").trim().split(/\s+/)[0] || ""; return /^(detecta|franquia|unidade|empresa|dedetizadora|controle)$/i.test(f) || !/^[a-zà-ú]{2,}$/i.test(f) ? "" : f; })(); // "Detecta Salto" não é nome de pessoa
+  const H = (s) => first ? `${first}, ${s}` : s[0].toUpperCase() + s.slice(1);
   const say = async (text, sources) => { saveMsg(conv, "out", text, "text", sources); try { await sendText(g.jid, text, quoted); } catch (e) { console.error("wa group send", e.message); } };
   const rule = RULES.find(r => r.re.test(t)); const topic = topicOf(t);
   if (rule?.emergency) { await escalate(conv, who, g.jid, t, "emergencia", "emergência (grupo)"); return say(EMERG); }
-  if (wantsHuman(t) || topic === "juridico" || topic === "emergencia") { await escalate(conv, who, g.jid, t, topic, "assunto da franqueadora (grupo)"); return say(`${first}, esse assunto é com a equipe da franqueadora. Já chamei e a resposta vem aqui no grupo em até 4 horas úteis.`); }
+  if (MAT_RE.test(t)) { const mats = findMaterials(t); if (mats.length) return say(matReply(mats, H)); }
+  if (wantsHuman(t) || topic === "juridico" || topic === "emergencia") { await escalate(conv, who, g.jid, t, topic, "assunto da franqueadora (grupo)"); return say(H(`esse assunto é com a equipe da franqueadora. Já chamei e a resposta vem aqui no grupo em até 4 horas úteis.`)); }
   const hits = gather(t);
-  if (!hits.length) { run("update wa_conversations set not_found=not_found+1 where id=?", conv.id); await escalate(conv, who, g.jid, t, topic, "não encontrado no material (grupo)"); return say(`${first}, não encontrei isso nos manuais da rede. Já chamei a equipe da franqueadora, que responde aqui no grupo em até 4 horas úteis.`); }
+  if (!hits.length) { run("update wa_conversations set not_found=not_found+1 where id=?", conv.id); await escalate(conv, who, g.jid, t, topic, "não encontrado no material (grupo)"); return say(H(`não encontrei isso nos manuais da rede. Já chamei a equipe da franqueadora, que responde aqui no grupo em até 4 horas úteis.`)); }
   const ctx = hits.map((h, i) => `[${i + 1}] ${h.title}${h.ref ? " (" + h.ref + ")" : ""}:\n${h.text}`).join("\n\n");
   let ans;
-  try { ans = await groqChat([{ role: "system", content: SYSTEM(unit.name) + `\n10. Você está num GRUPO de WhatsApp. Comece chamando a pessoa pelo primeiro nome (${first}).` }, { role: "user", content: `TRECHOS DOS MATERIAIS:\n${ctx}\n\nPERGUNTA DE ${first.toUpperCase()}:\n${t}` }], 900); }
-  catch (e) { console.error("groq", e.message); await escalate(conv, who, g.jid, t, topic, "falha na IA (grupo)"); return say(`${first}, tive um problema para consultar os manuais agora. Já chamei a equipe da franqueadora.`); }
-  if (!ans || /\[ENCAMINHAR\]/i.test(ans)) { run("update wa_conversations set not_found=not_found+1 where id=?", conv.id); await escalate(conv, who, g.jid, t, topic, "material não responde (grupo)"); return say(`${first}, os manuais não respondem isso com segurança. Já chamei a equipe da franqueadora, que responde aqui no grupo em até 4 horas úteis.`); }
+  try { ans = await groqChat([{ role: "system", content: SYSTEM(unit.name) + `\n10. Você está num GRUPO de WhatsApp. ${first ? `Comece chamando a pessoa pelo primeiro nome (${first}).` : "Não chame a pessoa por nome (o nome do contato é o da unidade); cumprimente de forma neutra."}` }, { role: "user", content: `TRECHOS DOS MATERIAIS:\n${ctx}\n\nPERGUNTA${first ? " DE " + first.toUpperCase() : ""}:\n${t}` }], 900); }
+  catch (e) { console.error("groq", e.message); await escalate(conv, who, g.jid, t, topic, "falha na IA (grupo)"); return say(H(`tive um problema para consultar os manuais agora. Já chamei a equipe da franqueadora.`)); }
+  if (!ans || /\[ENCAMINHAR\]/i.test(ans)) { run("update wa_conversations set not_found=not_found+1 where id=?", conv.id); await escalate(conv, who, g.jid, t, topic, "material não responde (grupo)"); return say(H(`os manuais não respondem isso com segurança. Já chamei a equipe da franqueadora, que responde aqui no grupo em até 4 horas úteis.`)); }
   if (topic === "comercial" && /pre[çc]o|valor|desconto/i.test(t)) ans += "\n\n_Valores são referência e podem mudar conforme a análise do local._";
   return say(ans, srcList(hits));
 }

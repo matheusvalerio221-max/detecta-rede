@@ -352,6 +352,7 @@ async function libView(body) {
   if (d.can_manage && !parent) { body.insertAdjacentHTML("beforeend", await libPeopleHtml()); body.querySelectorAll("[data-pu]").forEach(t => t.onclick = () => libPerson(+t.dataset.pu)); }
   body.querySelectorAll("[data-vw]").forEach(b => b.onclick = () => libViewers(+b.dataset.vw));
   const rb = body.querySelector("#libRep"); if (rb) rb.onclick = libReport;
+  if (state.libAutoOpen) { const b = body.querySelector(`[data-open="${state.libAutoOpen}"]`); state.libAutoOpen = null; if (b) b.click(); }
   const nb = body.querySelector("#libNew"); if (nb) nb.onclick = async () => { const n = prompt("Nome da nova pasta:"); if (!n?.trim()) return; await api("/lib/folders", { method: "POST", body: { parent_id: parent, name: n.trim() } }); loadView(); };
   const fi = body.querySelector("#libFiles"); if (fi) fi.onchange = e => libUpload([...e.target.files], parent, false);
   const di = body.querySelector("#libDir"); if (di) di.onchange = e => libUpload([...e.target.files], parent, true);

@@ -106,6 +106,10 @@ route("POST", "/lib/:id/progress", (ctx) => {
   else run("insert into lib_progress(user_id,item_id,kind,seen,total,pct,secs,last_pos) values(?,?,?,?,?,?,?,?)", ctx.user.id, it.id, video ? "video" : "pdf", seen, total, pct, secs, pos);
   return { pct, secs, total, seen };
 });
+route("GET", "/lib/:id/info", (ctx) => { // usado pelo link do WhatsApp (#lib=ID)
+  need(ctx, "university", 0);
+  const it = get("select id, parent_id, type, name from lib_items where id=?", ctx.params.id); if (!it) throw new HttpError(404, "Material não encontrado."); return it;
+});
 route("GET", "/lib/:id/progress", (ctx) => { // o que eu já vi (para retomar)
   need(ctx, "university", 0);
   return get("select pct, secs, total, seen, last_pos from lib_progress where user_id=? and item_id=?", ctx.user.id, ctx.params.id) || { pct: 0, secs: 0, total: 0, seen: "", last_pos: 0 };
