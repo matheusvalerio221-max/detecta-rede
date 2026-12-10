@@ -257,24 +257,32 @@ function evFig(f, it = {}) {
 
 function formEditor(f) {
   const its = f.items.map(i => ({ ...i }));
-  const row = (it, i) => `<tr data-i="${i}"><td class="num">${i + 1}</td><td><input class="in" name="text" value="${esc(it.text || "")}" style="min-width:240px"><input class="in small" name="hint" value="${esc(it.hint || "")}" placeholder="Dica para o franqueado (opcional)" style="margin-top:4px;min-height:32px"></td>
-    <td><select class="in" name="answer" style="min-width:120px">${[["simnao", "Sim / Não"], ["texto", "Texto"], ["data", "Data"], ["assinatura", "Assinatura"]].map(([k, n]) => `<option value="${k}" ${it.answer === k ? "selected" : ""}>${n}</option>`).join("")}</select></td>
-    <td><select class="in" name="evidence">${[["foto", "Foto"], ["documento", "Documento"], ["nenhuma", "Nenhuma"]].map(([k, n]) => `<option value="${k}" ${it.evidence === k ? "selected" : ""}>${n}</option>`).join("")}</select></td>
-    <td style="text-align:center"><input type="checkbox" name="needs_validity" ${it.needs_validity ? "checked" : ""}></td><td style="text-align:center"><input type="checkbox" name="critical" ${it.critical ? "checked" : ""}></td>
-    <td class="nw"><button type="button" class="btn s" data-up aria-label="Subir">${IC.up}</button><button type="button" class="btn s" data-del aria-label="Remover">${IC.x}</button></td></tr>`;
+  const row = (it, i) => `<div class="tpl-it" data-i="${i}"><div class="tpl-n">${i + 1}</div><div class="tpl-b">
+    <label class="f">Pergunta / item</label><textarea class="in" name="text" rows="2" placeholder="Ex.: Fachada inteira, de frente, com a rua">${esc(it.text || "")}</textarea>
+    <input class="in" name="hint" value="${esc(it.hint || "")}" placeholder="Dica para o franqueado (opcional)" style="margin-top:6px">
+    <div class="tpl-row"><div><label class="f">Resposta</label><select class="in" name="answer">${[["simnao", "Sim / Não"], ["texto", "Texto"], ["data", "Data"], ["assinatura", "Assinatura"]].map(([k, n]) => `<option value="${k}" ${it.answer === k ? "selected" : ""}>${n}</option>`).join("")}</select></div>
+      <div><label class="f">Evidência</label><select class="in" name="evidence">${[["foto", "Foto"], ["documento", "Documento"], ["nenhuma", "Nenhuma"]].map(([k, n]) => `<option value="${k}" ${it.evidence === k ? "selected" : ""}>${n}</option>`).join("")}</select></div>
+      <label class="ck tpl-ck" title="Pede a data de validade do documento"><input type="checkbox" name="needs_validity" ${it.needs_validity ? "checked" : ""}> Pede validade</label>
+      <label class="ck tpl-ck" title="Se não estiver conforme, o item é crítico"><input type="checkbox" name="critical" ${it.critical ? "checked" : ""}> Item crítico</label>
+      <div class="tpl-act"><button type="button" class="btn s" data-up title="Subir" aria-label="Subir">${IC.up}</button><button type="button" class="btn s" data-dn title="Descer" aria-label="Descer">${IC.down}</button><button type="button" class="btn s" data-del title="Remover item" aria-label="Remover">${IC.x}</button></div></div></div></div>`;
   const bg = modal(`Formulário ${f.ord} · ${esc(f.name)}`, `<div class="fg"><div class="grid g2"><div><label class="f">Nome</label><input class="in" name="name" value="${esc(f.name)}" required></div><div><label class="f">Quando enviar</label><input class="in" name="frequency" value="${esc(f.frequency || "")}"></div></div>
     <div><label class="f">Orientação</label><textarea class="in" name="description" rows="2">${esc(f.description || "")}</textarea></div>
-    <div class="tw"><table id="fItems"><tr><th>#</th><th>Item</th><th>Resposta</th><th>Evidência</th><th>Validade</th><th>Crítico</th><th></th></tr>${its.map(row).join("")}</table></div>
-    <div class="row"><button type="button" class="btn s" id="fAdd">${IC.plus} Item</button><label class="small"><input type="checkbox" name="active" ${f.active ? "checked" : ""}> Formulário ativo</label></div>
+    <div><label class="f" style="margin-bottom:6px">Itens do formulário</label><div id="fItems">${its.map(row).join("")}</div></div>
+    <div class="row"><button type="button" class="btn" id="fAdd">${IC.plus} Adicionar item</button><label class="small"><input type="checkbox" name="active" ${f.active ? "checked" : ""}> Formulário ativo</label></div>
     <p class="small muted">Mudanças valem para as próximas avaliações. As já enviadas mantêm os itens originais.</p></div>`,
     async (o, form) => {
-      const items = [...form.querySelectorAll("#fItems tr[data-i]")].map(tr => { const g = n => tr.querySelector(`[name=${n}]`); return { id: its[+tr.dataset.i]?.id, text: g("text").value, hint: g("hint").value, answer: g("answer").value, evidence: g("evidence").value, needs_validity: g("needs_validity").checked, critical: g("critical").checked }; });
+      const items = [...form.querySelectorAll("#fItems [data-i]")].map(tr => { const g = n => tr.querySelector(`[name=${n}]`); return { id: its[+tr.dataset.i]?.id, text: g("text").value, hint: g("hint").value, answer: g("answer").value, evidence: g("evidence").value, needs_validity: g("needs_validity").checked, critical: g("critical").checked }; });
       await api(`/aval/forms/${f.id}`, { method: "PUT", body: { name: o.name, frequency: o.frequency, description: o.description, active: !!o.active, items } }); toast("Formulário salvo"); loadView();
     });
   bg.querySelector(".modal").style.maxWidth = "980px";
   const tbl = bg.querySelector("#fItems");
-  bg.querySelector("#fAdd").onclick = () => { its.push({ text: "", answer: "simnao", evidence: "foto" }); tbl.insertAdjacentHTML("beforeend", row(its[its.length - 1], its.length - 1)); };
-  tbl.addEventListener("click", e => { const tr = e.target.closest("tr[data-i]"); if (!tr) return; if (e.target.closest("[data-del]")) tr.remove(); else if (e.target.closest("[data-up]") && tr.previousElementSibling?.dataset.i) tr.parentNode.insertBefore(tr, tr.previousElementSibling); });
+  const renum = () => tbl.querySelectorAll(".tpl-n").forEach((n, k) => n.textContent = k + 1);
+  bg.querySelector("#fAdd").onclick = () => { its.push({ text: "", answer: "simnao", evidence: "foto" }); tbl.insertAdjacentHTML("beforeend", row(its[its.length - 1], its.length - 1)); renum(); const last = tbl.lastElementChild; last.scrollIntoView({ block: "nearest" }); last.querySelector("[name=text]").focus(); };
+  tbl.addEventListener("click", e => { const tr = e.target.closest("[data-i]"); if (!tr) return;
+    if (e.target.closest("[data-del]")) { if (confirm("Remover este item do formulário?")) tr.remove(); }
+    else if (e.target.closest("[data-up]") && tr.previousElementSibling?.dataset.i) tr.parentNode.insertBefore(tr, tr.previousElementSibling);
+    else if (e.target.closest("[data-dn]") && tr.nextElementSibling) tr.parentNode.insertBefore(tr.nextElementSibling, tr);
+    renum(); });
 }
 
 /* =====================================================================

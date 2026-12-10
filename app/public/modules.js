@@ -57,27 +57,33 @@ views.chk = async () => {
 function tplModal(t) {
   const items = t ? t.items.filter(i => i.active).map(i => ({ ...i })) : [{ text: "", kind: "yesno", weight: 1, required: true, allow_photo: true }];
   const KIND = { yesno: "Sim / Não", score: "Nota 0-10", text: "Texto livre" };
-  const row = (it, i) => `<tr data-i="${i}"><td><input class="in" name="section" value="${esc(it.section || "")}" placeholder="Seção (opcional)" style="min-width:110px"></td><td><input class="in" name="text" value="${esc(it.text || "")}" placeholder="O que verificar" style="min-width:220px" required></td>
-    <td><select class="in" name="kind">${Object.entries(KIND).map(([k, n]) => `<option value="${k}" ${it.kind === k ? "selected" : ""}>${n}</option>`).join("")}</select></td><td><input class="in num" name="weight" type="number" min="0" step="0.5" value="${it.weight ?? 1}" style="width:64px"></td>
-    <td style="text-align:center"><input type="checkbox" name="required" ${it.required !== false && it.required !== 0 ? "checked" : ""}></td><td style="text-align:center"><input type="checkbox" name="allow_photo" ${it.allow_photo !== false && it.allow_photo !== 0 ? "checked" : ""}></td>
-    <td class="small" style="white-space:nowrap"><button type="button" class="btn s" data-up aria-label="Subir">${IC.up}</button><button type="button" class="btn s" data-dn aria-label="Descer">${IC.down}</button><button type="button" class="btn s" data-del aria-label="Remover">${IC.x}</button></td></tr>`;
+  const row = (it, i) => `<div class="tpl-it" data-i="${i}"><div class="tpl-n">${i + 1}</div><div class="tpl-b">
+    <label class="f">O que verificar</label><textarea class="in" name="text" rows="2" placeholder="Ex.: Os produtos estão armazenados em local trancado e identificado?" required>${esc(it.text || "")}</textarea>
+    <div class="tpl-row"><div class="tpl-sec"><label class="f">Seção (opcional)</label><input class="in" name="section" value="${esc(it.section || "")}" placeholder="Ex.: Almoxarifado"></div>
+      <div><label class="f">Tipo de resposta</label><select class="in" name="kind">${Object.entries(KIND).map(([k, n]) => `<option value="${k}" ${it.kind === k ? "selected" : ""}>${n}</option>`).join("")}</select></div>
+      <div class="tpl-w"><label class="f">Peso</label><input class="in num" name="weight" type="number" min="0" step="0.5" value="${it.weight ?? 1}"></div>
+      <label class="ck tpl-ck"><input type="checkbox" name="required" ${it.required !== false && it.required !== 0 ? "checked" : ""}> Obrigatório</label>
+      <label class="ck tpl-ck"><input type="checkbox" name="allow_photo" ${it.allow_photo !== false && it.allow_photo !== 0 ? "checked" : ""}> Permite foto</label>
+      <div class="tpl-act"><button type="button" class="btn s" data-up title="Subir" aria-label="Subir">${IC.up}</button><button type="button" class="btn s" data-dn title="Descer" aria-label="Descer">${IC.down}</button><button type="button" class="btn s" data-del title="Remover item" aria-label="Remover">${IC.x}</button></div></div></div></div>`;
   const bg = modal(t ? "Editar modelo de checklist" : "Novo modelo de checklist", `<div class="fg"><div class="grid g2"><div><label class="f">Nome</label><input class="in" name="name" value="${esc(t?.name || "")}" required></div><div><label class="f">Quem aplica</label><select class="in" name="audience"><option value="ambos" ${t?.audience === "ambos" ? "selected" : ""}>Franqueadora e franqueado</option><option value="consultor" ${t?.audience === "consultor" ? "selected" : ""}>Somente franqueadora (visita)</option><option value="franqueado" ${t?.audience === "franqueado" ? "selected" : ""}>Somente franqueado (autoavaliação)</option></select></div></div>
     <div><label class="f">Descrição / orientações</label><textarea class="in" name="description" rows="2">${esc(t?.description || "")}</textarea></div>
     <div class="row"><label class="small"><input type="checkbox" name="create_tasks" ${!t || t.create_tasks ? "checked" : ""}> Itens não conformes geram tarefas (plano de ação) para a unidade</label>${t ? `<label class="small"><input type="checkbox" name="active" ${t.active ? "checked" : ""}> Modelo ativo</label>` : ""}</div>
-    <div class="tw"><table id="tplItems"><tr><th>Seção</th><th>Item</th><th>Tipo</th><th>Peso</th><th>Obrig.</th><th>Foto</th><th></th></tr>${items.map(row).join("")}</table></div>
-    <div><button type="button" class="btn s" id="addItem">+ Adicionar item</button> <span class="small muted">Nota: Sim = peso cheio, Não = 0; Nota 0-10 proporcional ao peso (abaixo de 7 = não conforme); Texto não pontua.</span></div></div>`,
+    <div><label class="f" style="margin-bottom:6px">Itens do checklist</label><div id="tplItems">${items.map(row).join("")}</div></div>
+    <div><button type="button" class="btn" id="addItem">+ Adicionar item</button> <span class="small muted" style="display:block;margin-top:8px">Nota: Sim = peso cheio, Não = 0; Nota 0-10 proporcional ao peso (abaixo de 7 = não conforme); Texto não pontua.</span></div></div>`,
     async (o, f) => {
-      const its = [...f.querySelectorAll("#tplItems tr[data-i]")].map(tr => { const g = n => tr.querySelector(`[name=${n}]`); return { id: items[+tr.dataset.i]?.id, section: g("section").value, text: g("text").value, kind: g("kind").value, weight: +g("weight").value, required: g("required").checked, allow_photo: g("allow_photo").checked }; });
+      const its = [...f.querySelectorAll("#tplItems [data-i]")].map(tr => { const g = n => tr.querySelector(`[name=${n}]`); return { id: items[+tr.dataset.i]?.id, section: g("section").value, text: g("text").value, kind: g("kind").value, weight: +g("weight").value, required: g("required").checked, allow_photo: g("allow_photo").checked }; });
       const bodyReq = { name: o.name, audience: o.audience, description: o.description, create_tasks: !!o.create_tasks, active: t ? !!o.active : true, items: its };
       await api(t ? `/checklists/templates/${t.id}` : "/checklists/templates", { method: t ? "PUT" : "POST", body: bodyReq }); toast(t ? "Modelo atualizado" : "Modelo criado"); state.chkTab = "tpl"; loadView();
     });
-  const tbl = bg.querySelector("#tplItems");
-  bg.querySelector("#addItem").onclick = () => { items.push({ text: "", kind: "yesno", weight: 1, required: true, allow_photo: true }); tbl.insertAdjacentHTML("beforeend", row(items[items.length - 1], items.length - 1)); tbl.querySelector("tr:last-child [name=text]").focus(); };
+  const tbl = bg.querySelector("#tplItems"); bg.querySelector(".modal").classList.add("wide");
+  const renum = () => tbl.querySelectorAll(".tpl-n").forEach((n, k) => n.textContent = k + 1);
+  bg.querySelector("#addItem").onclick = () => { items.push({ text: "", kind: "yesno", weight: 1, required: true, allow_photo: true }); tbl.insertAdjacentHTML("beforeend", row(items[items.length - 1], items.length - 1)); renum(); const last = tbl.lastElementChild; last.scrollIntoView({ block: "nearest" }); last.querySelector("[name=text]").focus(); };
   tbl.addEventListener("click", e => {
-    const tr = e.target.closest("tr[data-i]"); if (!tr) return;
-    if (e.target.closest("[data-del]")) { if (tbl.querySelectorAll("tr[data-i]").length > 1) tr.remove(); }
+    const tr = e.target.closest("[data-i]"); if (!tr) return;
+    if (e.target.closest("[data-del]")) { if (tbl.querySelectorAll("[data-i]").length > 1) tr.remove(); }
     else if (e.target.closest("[data-up]") && tr.previousElementSibling?.dataset.i) tr.parentNode.insertBefore(tr, tr.previousElementSibling);
     else if (e.target.closest("[data-dn]") && tr.nextElementSibling) tr.parentNode.insertBefore(tr.nextElementSibling, tr);
+    renum();
   });
 }
 
