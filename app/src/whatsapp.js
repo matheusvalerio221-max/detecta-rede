@@ -162,6 +162,7 @@ const TERMO = `*Termo de Uso – Assistente Detecta*
 
 Para começar, responda *ACEITO*.`;
 const NAO_CADASTRADO = "Olá! Este número atende apenas franqueados cadastrados da rede Detecta. Se você é franqueado, peça à franqueadora para liberar o seu WhatsApp.";
+const PRIV_GRUPO = "Não posso responder essa mensagem aqui. Por favor, faça a pergunta no grupo da franquia para que todos os responsáveis também consigam analisar.";
 const PESQUISA = "Sua dúvida foi resolvida?\n*1* Sim\n*2* Em parte\n*3* Não";
 const EMERG = "⚠️ Em caso de acidente, intoxicação ou exposição a produto, ligue AGORA para o *Disque-Intoxicação 0800 722 6001* ou o *SAMU 192*. Siga a Ficha de Dados de Segurança (FDS) do produto.\nJá avisei a franqueadora.";
 const SYSTEM = (unit) => `Você é a Assistente Detecta, que tira dúvidas dos franqueados da rede Detecta (controle de pragas urbanas) pelo WhatsApp. Está falando com a unidade ${unit}.
@@ -228,6 +229,12 @@ export async function handleIncoming(phone, text, kind, pushName) {
   const conv = convFor(phone, who);
   saveMsg(conv, "in", text, kind);
   const t = noMentions(text);
+  if ((setting("wa_private_mode") || "grupo") === "grupo") { // regra da franqueadora: dúvidas só no grupo da franquia (emergência continua sendo atendida)
+    if (RULES.some(r => r.emergency && r.re.test(t))) { await escalate(conv, who, phone, t, "emergencia", "emergência (privado)"); return reply(conv, phone, EMERG); }
+    const k = "g:" + phone, n = get("select at from wa_blocked_notice where phone=?", k);
+    if (!n || n.at < new Date(Date.now() - 30 * 60e3).toISOString()) { run("insert into wa_blocked_notice(phone,at) values(?,?) on conflict(phone) do update set at=excluded.at", k, new Date().toISOString()); return reply(conv, phone, PRIV_GRUPO); }
+    return;
+  }
   if (!get("select 1 from wa_terms where phone=?", phone)) {
     if (/^aceito\b/i.test(t)) { run("insert or ignore into wa_terms(phone) values(?)", phone); log(null, who.unit_id, "assistente", `Termo de uso aceito por ${who.name || phone}`); return reply(conv, phone, `Obrigado, ${who.name || "franqueado"}! Pode mandar sua dúvida por texto ou áudio.`); }
     return reply(conv, phone, TERMO);
@@ -396,7 +403,7 @@ route("GET", "/wa/groups", async (ctx) => {
     fetched = true;
   } catch (e) { error = e.message; }
   return { fetched, error, groups: all("select g.*, un.name unit_name from wa_groups g left join units un on un.id=g.unit_id order by g.active desc, g.name"),
-    units: all("select id, name from units where status<>'inativa' order by name"), hq_numbers: get("select value from settings where key='wa_hq_numbers'")?.value || "" };
+    units: all("select id, name from units where status<>'inativa' order by name"), hq_numbers: get("select value from settings where key='wa_hq_numbers'")?.value || "", private_mode: setting("wa_private_mode") || "grupo" };
 });
 route("PUT", "/wa/groups/:jid", async (ctx) => {
   onlyHQ(ctx, true); const jid = decodeURIComponent(ctx.params.jid); const g = get("select * from wa_groups where jid=?", jid); if (!g) throw new HttpError(404, "Grupo não encontrado.");
@@ -408,6 +415,9 @@ route("PUT", "/wa/groups/:jid", async (ctx) => {
   if (active && !g.active) { await applySettings(); if (ctx.body.intro && !g.intro_at) { try { await sendText(jid, GROUP_INTRO); run("update wa_groups set intro_at=datetime('now') where jid=?", jid); intro = true; } catch (e) { console.error("wa intro", e.message); } } }
   log(ctx.user.id, unit_id, "assistente", `Grupo "${g.name || jid}" ${active ? "ativado" : "desativado"} na assistente`);
   return { ok: true, intro };
+});
+route("PUT", "/wa/private-mode", (ctx) => {
+  onlyHQ(ctx, true); const v = ctx.body?.mode; if (!["grupo", "responder"].includes(v)) bad("Opção inválida."); setSetting("wa_private_mode", v); return { ok: true };
 });
 route("PUT", "/wa/hq-numbers", (ctx) => {
   onlyHQ(ctx, true); const v = String(ctx.body.numbers || "").slice(0, 4000);

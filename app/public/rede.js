@@ -347,11 +347,16 @@ const IA_VIEWS = {
         ${r.groups.map(g => `<tr data-g="${esc(g.jid)}"><td><b class="ell">${esc(g.name || "Grupo sem nome")}</b>${g.intro_at ? '<span class="small muted ell">apresentação enviada</span>' : ""}</td><td>${unitSel(g)}</td>
           <td><label class="sw2"><input type="checkbox" data-on ${g.active ? "checked" : ""}><span></span></label> <span class="small ${g.active ? "" : "muted"}">${g.active ? "respondendo" : "desligada"}</span></td><td class="small muted">${g.seen_at ? dt(g.seen_at) : "—"}</td></tr>`).join("")}</table></div>`
         : `<div class="empty">${IC.wa}<p>Nenhum grupo ainda. Adicione o número da assistente nos grupos das franquias pelo celular e clique em "Atualizar lista".</p></div>`}</div>
+      <div class="card" style="margin-top:16px"><h3>Mensagens no privado</h3>
+        <p class="small muted" style="margin:-4px 0 10px">O que a assistente faz quando um franqueado cadastrado manda mensagem no privado, fora do grupo. Emergências (acidente, intoxicação) são sempre atendidas. Números não cadastrados recebem só o aviso de acesso restrito.</p>
+        <label class="ck"><input type="radio" name="pm" value="grupo" ${r.private_mode !== "responder" ? "checked" : ""}> <span><b>Pedir para perguntar no grupo</b> — responde: "Não posso responder essa mensagem aqui. Por favor, faça a pergunta no grupo da franquia para que todos os responsáveis também consigam analisar."</span></label>
+        <label class="ck" style="margin-top:6px"><input type="radio" name="pm" value="responder" ${r.private_mode === "responder" ? "checked" : ""}> <span><b>Responder no privado</b> normalmente</span></label></div>
       <div class="card" style="margin-top:16px"><h3>Números da equipe da franqueadora</h3>
         <p class="small muted" style="margin:-4px 0 10px">A assistente nunca responde estes números nos grupos. Quem está em "Quem recebe as dúvidas" (aba Configuração) já entra automaticamente. Coloque aqui os outros da equipe, um por linha.</p>
         <textarea class="in" id="hqNums" rows="4" placeholder="(19) 99999-9999">${esc(r.hq_numbers)}</textarea>
         <div class="row" style="justify-content:flex-end;margin-top:8px"><button class="btn p" id="hqSave">${IC.check} Salvar números</button></div></div>`;
     el.querySelector("#gRef").onclick = () => loadView();
+    el.querySelectorAll("[name=pm]").forEach(x => x.onchange = async () => { await api("/wa/private-mode", { method: "PUT", body: { mode: x.value } }); toast(x.value === "grupo" ? "No privado, a assistente vai pedir para perguntar no grupo" : "A assistente volta a responder no privado"); });
     el.querySelector("#hqSave").onclick = async () => { await api("/wa/hq-numbers", { method: "PUT", body: { numbers: el.querySelector("#hqNums").value } }); toast("Números da equipe salvos"); };
     el.querySelectorAll("tr[data-g]").forEach(tr => { const jid = tr.dataset.g; const g = r.groups.find(x => x.jid === jid);
       tr.querySelector("[data-unit]").onchange = async e => { await api(`/wa/groups/${encodeURIComponent(jid)}`, { method: "PUT", body: { unit_id: e.target.value || null } }); toast("Unidade do grupo salva"); };
