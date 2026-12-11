@@ -312,7 +312,22 @@ async function mailCard() {
   $("#mailTest").onclick = async () => { await api("/settings/mail", { method: "PUT", body: collect() }); $("#mailTest").disabled = true; $("#mailTest").textContent = "Enviando…"; try { const r = await api("/settings/mail/test", { method: "POST", body: { to: $("#mailTestTo").value } }); toast(`E-mail de teste enviado para ${r.to}`); } finally { loadView(); } };
   const rt = $("#mailRetry"); if (rt) rt.onclick = async () => { await api("/settings/mail/retry", { method: "POST", body: {} }); toast("Reenvio agendado"); setTimeout(loadView, 1500); };
 }
-const _sec = views.sec; views.sec = async () => { await _sec(); await mailCard(); };
+async function secCard() { // login seguro (só administrador)
+  if (!isNet() || state.me.role !== "admin") return;
+  const grid = $("#view .grid"); if (!grid) return;
+  let c; try { c = await api("/auth/security"); } catch { return; }
+  const card = document.createElement("div"); card.className = "card"; card.style.gridColumn = "1 / -1";
+  card.innerHTML = `<h3>Login seguro</h3>
+    <p class="small" style="margin:0 0 10px">✅ <b>Não sou um robô</b>: ativo no login e no "Esqueci minha senha"${c.turnstile ? " (Cloudflare)" : ""}. ✅ Bloqueio de 15 min após 5 senhas erradas.</p>
+    <label class="f">Confirmação em 2 etapas (código por e-mail)</label>
+    <div class="row" style="gap:10px;flex-wrap:wrap;align-items:center"><select class="in" id="tfa" style="max-width:360px">
+      <option value="off" ${c.twofa === "off" ? "selected" : ""}>Desligada</option><option value="hq" ${c.twofa === "hq" ? "selected" : ""}>Só para a equipe da franqueadora</option><option value="all" ${c.twofa === "all" ? "selected" : ""}>Para todos (franqueadora e franqueados)</option></select>
+      <button class="btn p s" id="tfaSave">Salvar</button></div>
+    <p class="small muted" style="margin:8px 0 0">Depois da senha, o sistema manda um código de 6 números para o e-mail da pessoa. Quem marcar "Lembrar este computador" só recebe o código de novo depois de 30 dias ou em outro aparelho.${c.mail_ready ? "" : ' <b style="color:#b45309">Configure o e-mail abaixo antes de ligar.</b>'}</p>`;
+  grid.prepend(card);
+  card.querySelector("#tfaSave").onclick = async () => { try { await api("/auth/security", { method: "PUT", body: { twofa: card.querySelector("#tfa").value } }); toast("Login seguro atualizado"); } catch {} };
+}
+const _sec = views.sec; views.sec = async () => { await _sec(); await mailCard(); await secCard(); };
 
 /* =====================================================================
    UNIVERSIDADE › BIBLIOTECA — pastas e arquivos iguais ao computador

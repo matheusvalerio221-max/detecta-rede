@@ -534,3 +534,11 @@ td{overflow-wrap:break-word}
 .tpl-ck{white-space:nowrap;padding-bottom:10px}
 .tpl-act{margin-left:auto;display:flex;gap:4px;padding-bottom:4px;min-width:0!important}
 @media (max-width:640px){.tpl-it{padding:10px}.tpl-n{display:none}.tpl-act{margin-left:0}}
+
+/* "Não sou um robô" próprio */
+.robo{display:flex;align-items:center;gap:12px;width:100%;max-width:300px;border:1px solid #d3d7de;border-radius:6px;background:#f9f9f9;padding:12px 14px;cursor:pointer;user-select:none;box-shadow:0 1px 2px rgba(0,0,0,.06)}
+.rb-box{width:26px;height:26px;border:2px solid #c1c1c1;border-radius:3px;background:#fff;flex:0 0 26px;position:relative}
+.robo.busy .rb-box{border-color:#4a90e2;border-top-color:transparent;border-radius:50%;animation:rbspin .8s linear infinite}
+.robo.ok .rb-box{border-color:#00A651;background:#00A651}.robo.ok .rb-box::after{content:"";position:absolute;left:8px;top:3px;width:6px;height:13px;border:solid #fff;border-width:0 3px 3px 0;transform:rotate(45deg)}
+.rb-txt{flex:1;font-size:14px;color:#222}.rb-logo{display:flex;flex-direction:column;align-items:center;font-size:18px;line-height:1}.rb-logo small{font-size:9px;color:#777;margin-top:2px}
+@keyframes rbspin{to{transform:rotate(360deg)}}

@@ -135,6 +135,12 @@ function loginView() {
     <div><label class="f" for="np2">Repita a nova senha</label><input class="in" id="np2" type="password" autocomplete="new-password" minlength="8" required></div>
     <button class="btn p" style="justify-content:center">Salvar nova senha</button></div><div id="loginErr"></div>
     <p style="text-align:center;margin-top:14px"><button type="button" class="linkbtn" id="toLogin">Cancelar</button></p></form></div>`;
+  if (m === "code") return `<div class="login"><form class="box" id="codeForm">${authHead}
+    <h3 style="font-size:16px;margin-bottom:6px">Confirmação em 2 etapas</h3><p class="small muted" style="margin-bottom:12px">Enviamos um código de 6 números para <b>${esc(state.code?.email || "")}</b>. Veja também a caixa de spam.</p>
+    <div class="fg"><div><label class="f" for="code">Código</label><input class="in" id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" pattern="[0-9 ]*" required style="font-size:22px;letter-spacing:6px;text-align:center"></div>
+    <label class="small"><input type="checkbox" id="remember" checked> Lembrar este computador por 30 dias</label>
+    <button class="btn p" style="justify-content:center">Confirmar e entrar</button></div><div id="loginErr"></div>
+    <p style="text-align:center;margin-top:14px"><button type="button" class="linkbtn" id="resend">Reenviar código</button> · <button type="button" class="linkbtn" id="toLogin">Voltar</button></p></form></div>`;
   return `<div class="login"><form class="box" id="loginForm">${authHead}
     <div class="fg"><div><label class="f" for="email">E-mail</label><input class="in" id="email" type="email" autocomplete="username" required value="${esc(state.lastEmail || "")}"></div>
     <div><label class="f" for="password">Senha</label><input class="in" id="password" type="password" autocomplete="current-password" required></div>
@@ -146,12 +152,29 @@ let capCfg; const capTok = () => document.querySelector("[data-cap] [name='cf-tu
 async function mountCaptcha() {
   const box = document.querySelector("[data-cap]"); if (!box) return;
   if (capCfg === undefined) capCfg = await fetch("/api/auth/config").then(r => r.json()).catch(() => ({}));
+  if (capCfg?.pow) return powWidget(box);
   if (!capCfg?.turnstile) return;
   const draw = () => { box.innerHTML = ""; window.turnstile.render(box, { sitekey: capCfg.turnstile, language: "pt-br", theme: "light" }); };
   if (window.turnstile) return draw();
   if (!document.getElementById("cfts")) { const s = document.createElement("script"); s.id = "cfts"; s.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit"; s.async = true; s.onload = draw; document.head.appendChild(s); }
 }
-const capReset = () => { try { window.turnstile?.reset(document.querySelector("[data-cap]")); } catch {} };
+const capReset = () => { try { window.turnstile?.reset(document.querySelector("[data-cap]")); } catch {} if (capCfg?.pow) { state.pow = null; const b = document.querySelector("[data-cap]"); if (b) powWidget(b); } };
+/* "Não sou um robô" próprio: ao marcar, o navegador resolve um desafio (≈1 s). Robôs em massa ficam caros e lentos. */
+function powWidget(box) {
+  state.pow = null;
+  box.innerHTML = `<label class="robo"><span class="rb-box" id="rbBox"></span><span class="rb-txt">Não sou um robô</span><span class="rb-logo">🛡️<small>Detecta</small></span></label>`;
+  const lb = box.querySelector(".robo"), bx = box.querySelector("#rbBox");
+  lb.onclick = async () => {
+    if (lb.classList.contains("busy") || lb.classList.contains("ok")) return; lb.classList.add("busy");
+    try {
+      const c = await fetch("/api/auth/challenge").then(r => r.json()); const enc = new TextEncoder(), need = c.bits; let n = 0;
+      const lead = (b) => { let z = 0; for (const x of b) { if (x === 0) { z += 8; continue; } z += Math.clz32(x) - 24; break; } return z; };
+      for (;;) { const batch = []; for (let i = 0; i < 256; i++, n++) { const k = n; batch.push(crypto.subtle.digest("SHA-256", enc.encode(c.salt + k)).then(h => [k, new Uint8Array(h)])); }
+        const hit = (await Promise.all(batch)).find(([, h]) => lead(h) >= need); if (hit) { state.pow = { id: c.id, nonce: hit[0] - 0 }; break; } }
+      await new Promise(r => setTimeout(r, 300)); lb.classList.remove("busy"); lb.classList.add("ok");
+    } catch { lb.classList.remove("busy"); toast("Não foi possível verificar. Tente de novo."); }
+  };
+}
 function bindLogin() {
   mountCaptcha();
   const err = (m) => { $("#loginErr").innerHTML = `<div class="err">${esc(m)}</div>`; capReset(); };
@@ -159,10 +182,15 @@ function bindLogin() {
   $("#toForgot") && ($("#toForgot").onclick = () => { state.lastEmail = $("#email").value; go2("forgot"); });
   $("#toLogin") && ($("#toLogin").onclick = () => { if (state.authMode === "reset") history.replaceState(null, "", location.pathname); state.resetToken = null; go2("login"); });
   const lf = $("#loginForm"); if (lf) lf.onsubmit = async e => { e.preventDefault(); $("#loginErr").innerHTML = ""; state.authMsg = null;
-    try { await api("/auth/login", { method: "POST", body: { email: $("#email").value, password: $("#password").value, captcha: capTok() } }); await boot(); }
+    try { const r = await api("/auth/login", { method: "POST", body: { email: $("#email").value, password: $("#password").value, captcha: capTok(), pow: state.pow } });
+      if (r.twofa) { state.code = r; state.lastEmail = $("#email").value; return go2("code"); } await boot(); }
     catch (ex) { err(ex.message); } };
+  const cf = $("#codeForm"); if (cf) { setTimeout(() => $("#code")?.focus(), 50); cf.onsubmit = async e => { e.preventDefault(); $("#loginErr").innerHTML = "";
+    try { await api("/auth/verify", { method: "POST", body: { token: state.code.token, code: $("#code").value, remember: $("#remember").checked } }); state.code = null; state.authMode = "login"; await boot(); }
+    catch (ex) { $("#loginErr").innerHTML = `<div class="err">${esc(ex.message)}</div>`; } };
+    $("#resend").onclick = async () => { try { await api("/auth/resend", { method: "POST", body: { token: state.code.token } }); toast("Código reenviado para " + state.code.email); } catch {} }; }
   const ff = $("#forgotForm"); if (ff) ff.onsubmit = async e => { e.preventDefault(); const b = ff.querySelector("button.p"); b.disabled = true;
-    try { state.lastEmail = $("#femail").value; const r = await api("/auth/forgot", { method: "POST", body: { email: state.lastEmail, captcha: capTok() } }); go2("login", r.message + " Verifique também a caixa de spam."); }
+    try { state.lastEmail = $("#femail").value; const r = await api("/auth/forgot", { method: "POST", body: { email: state.lastEmail, captcha: capTok(), pow: state.pow } }); go2("login", r.message + " Verifique também a caixa de spam."); }
     catch (ex) { err(ex.message); b.disabled = false; } };
   const rf = $("#resetForm"); if (rf) rf.onsubmit = async e => { e.preventDefault();
     if ($("#np1").value !== $("#np2").value) return err("As duas senhas não são iguais.");

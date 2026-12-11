@@ -28,8 +28,19 @@ const E = (s) => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "
 /* Proteção do login: "Não sou um robô" (Cloudflare Turnstile, ativo quando as chaves estão no .env)
    + bloqueio por excesso de tentativas erradas (sempre ativo). */
 const TS_SITE = process.env.TURNSTILE_SITE_KEY || "", TS_SECRET = process.env.TURNSTILE_SECRET || "";
+/* Sem chaves do Cloudflare: "Não sou um robô" próprio (prova de trabalho no navegador + tempo mínimo humano) */
+const POW = new Map(), POW_BITS = 16; // ~65 mil tentativas de hash no navegador (≈1 s); robôs em massa ficam caros
+setInterval(() => { const t = Date.now(); for (const [k, v] of POW) if (v.exp < t) POW.delete(k); }, 60e3).unref?.();
+route("GET", "/auth/challenge", () => { const id = crypto.randomBytes(12).toString("hex"), salt = crypto.randomBytes(16).toString("hex"); POW.set(id, { salt, at: Date.now(), exp: Date.now() + 10 * 60e3 }); if (POW.size > 5000) POW.delete(POW.keys().next().value); return { id, salt, bits: POW_BITS }; }, { auth: false });
+function powOk(p) {
+  const c = p && POW.get(String(p.id || "")); if (!c) return false; POW.delete(String(p.id));
+  if (Date.now() - c.at < 1200) return false; // clicou rápido demais para ser gente
+  const h = crypto.createHash("sha256").update(c.salt + String(p.nonce ?? "")).digest();
+  let bits = 0; for (const b of h) { if (b === 0) { bits += 8; continue; } bits += Math.clz32(b) - 24; break; }
+  return bits >= POW_BITS;
+}
 async function humanCheck(ctx) {
-  if (!TS_SITE || !TS_SECRET) return;
+  if (!TS_SITE || !TS_SECRET) { if (!powOk(ctx.body.pow)) throw new HttpError(400, "Marque \"Não sou um robô\" antes de continuar."); return; }
   const token = String(ctx.body.captcha || "");
   if (!token) throw new HttpError(400, "Confirme que você não é um robô.");
   let ok = false;
@@ -45,7 +56,7 @@ function tooMany(ctx, userId) {
   const uFails = userId ? get("select count(*) n from login_history where user_id=? and ok=0 and at>datetime('now','-15 minutes')", userId).n : 0;
   if (ipFails >= 10 || uFails >= 5) throw new HttpError(429, "Muitas tentativas erradas. Aguarde 15 minutos e tente de novo (ou use \"Esqueci minha senha\").");
 }
-route("GET", "/auth/config", () => ({ turnstile: TS_SITE && TS_SECRET ? TS_SITE : null }), { auth: false });
+route("GET", "/auth/config", () => ({ turnstile: TS_SITE && TS_SECRET ? TS_SITE : null, pow: !(TS_SITE && TS_SECRET) }), { auth: false });
 route("POST", "/auth/login", async (ctx) => {
   const { email, password } = ctx.body;
   const u = get("select * from users where lower(email)=lower(?)", email || "");
@@ -57,10 +68,65 @@ route("POST", "/auth/login", async (ctx) => {
   if (pw && u.approval === "pendente") throw new HttpError(403, "Seu cadastro aguarda aprovação da franqueadora.");
   if (pw && u.approval === "recusado") throw new HttpError(403, "Seu cadastro não foi aprovado pela franqueadora.");
   if (!ok) throw new HttpError(401, "E-mail ou senha inválidos.");
+  if (needs2fa(u) && !trusted(ctx, u)) return await startCode(u, ctx);
   run("update users set last_login=datetime('now') where id=?", u.id);
   ctx.setCookie = cookieHeader(sign(u));
   return { ok: true };
 }, { auth: false });
+
+/* Confirmação em 2 etapas: código de 6 dígitos por e-mail (10 min, 5 tentativas). "Lembrar este computador" = 30 dias sem pedir. */
+const DEV = "dr_dev", DEV_DAYS = 30, KEY = process.env.JWT_SECRET || "dev";
+const devSig = (uid, exp) => crypto.createHmac("sha256", KEY).update(`dev:${uid}:${exp}`).digest("base64url").slice(0, 32);
+function trusted(ctx, u) {
+  const c = String(ctx.headers.cookie || "").split(/;\s*/).find(x => x.startsWith(DEV + "="))?.slice(DEV.length + 1) || "";
+  return c.split(".").some(part => { const [uid, exp, sig] = part.split("_"); return +uid === u.id && +exp > Date.now() / 1000 && sig === devSig(u.id, +exp); });
+}
+function devCookie(ctx, u) {
+  const exp = Math.floor(Date.now() / 1000) + DEV_DAYS * 86400, mine = `${u.id}_${exp}_${devSig(u.id, exp)}`;
+  const old = (String(ctx.headers.cookie || "").split(/;\s*/).find(x => x.startsWith(DEV + "="))?.slice(DEV.length + 1) || "").split(".").filter(p => p && !p.startsWith(u.id + "_")).slice(-4);
+  const secure = process.env.SECURE_COOKIES === "1" ? "; Secure" : "";
+  return `${DEV}=${[...old, mine].join(".")}; Path=/; HttpOnly; SameSite=Lax${secure}; Max-Age=${DEV_DAYS * 86400}`;
+}
+function needs2fa(u) {
+  const mode = settings.get("twofa_mode", "off");
+  const mc = mailConfig(); if (mode === "off" || !mc.ready || !mc.enabled) return false; // sem e-mail configurado não tranca ninguém
+  return mode === "all" || (mode === "hq" && !u.unit_id);
+}
+const mask = (e) => e.replace(/^(.{2}).*(@.*)$/, (m, a, b) => a + "•••" + b);
+async function startCode(u, ctx) {
+  run("create table if not exists login_codes (token TEXT PRIMARY KEY, user_id INTEGER, code_hash TEXT, exp INTEGER, tries INTEGER NOT NULL DEFAULT 0, sent_at INTEGER)");
+  run("delete from login_codes where user_id=? or exp<?", u.id, Date.now());
+  const token = crypto.randomBytes(18).toString("base64url"), code = String(crypto.randomInt(0, 1e6)).padStart(6, "0");
+  run("insert into login_codes(token,user_id,code_hash,exp,sent_at) values(?,?,?,?,?)", token, u.id, sha(code + token), Date.now() + 10 * 60e3, Date.now());
+  sendCode(u, code); return { twofa: true, token, email: mask(u.email) };
+}
+function sendCode(u, code) {
+  enqueue([u.email], `Código de acesso: ${code}`, layout("Seu código de acesso", `<p>Olá, ${E(u.name.split(" ")[0])}.</p><p>Use este código para entrar no Portal do Franqueado:</p>
+    <p style="font-size:30px;font-weight:bold;letter-spacing:6px;margin:16px 0">${code}</p><p style="font-size:12px;color:#5A6380">Vale por 10 minutos. Se não foi você que tentou entrar, troque sua senha.</p>`), `Seu código de acesso ao Portal do Franqueado: ${code} (vale 10 minutos).`, `2fa:${u.id}:${Date.now()}`);
+  flush().catch(() => {});
+}
+route("POST", "/auth/verify", (ctx) => {
+  const b = ctx.body || {}; const c = get("select * from login_codes where token=?", String(b.token || ""));
+  if (!c || c.exp < Date.now()) throw new HttpError(400, "Código vencido. Volte e entre de novo para receber outro.");
+  if (c.tries >= 5) { run("delete from login_codes where token=?", c.token); throw new HttpError(429, "Muitas tentativas. Entre de novo para receber outro código."); }
+  if (sha(String(b.code || "").replace(/\D/g, "") + c.token) !== c.code_hash) { run("update login_codes set tries=tries+1 where token=?", c.token); throw new HttpError(400, `Código incorreto. ${4 - c.tries} tentativa(s) restante(s).`); }
+  run("delete from login_codes where token=?", c.token);
+  const u = get("select * from users where id=? and active=1 and approval='aprovado'", c.user_id); if (!u) throw new HttpError(403, "Acesso indisponível.");
+  run("update users set last_login=datetime('now') where id=?", u.id);
+  ctx.setCookie = b.remember ? [cookieHeader(sign(u)), devCookie(ctx, u)] : cookieHeader(sign(u));
+  return { ok: true };
+}, { auth: false });
+route("POST", "/auth/resend", (ctx) => {
+  const c = get("select * from login_codes where token=?", String(ctx.body?.token || "")); if (!c || c.exp < Date.now()) throw new HttpError(400, "Código vencido. Volte e entre de novo.");
+  if (Date.now() - c.sent_at < 60e3) throw new HttpError(429, "Aguarde 1 minuto para pedir outro código.");
+  const code = String(crypto.randomInt(0, 1e6)).padStart(6, "0");
+  run("update login_codes set code_hash=?, exp=?, tries=0, sent_at=? where token=?", sha(code + c.token), Date.now() + 10 * 60e3, Date.now(), c.token);
+  sendCode(get("select * from users where id=?", c.user_id), code); return { ok: true };
+}, { auth: false });
+route("GET", "/auth/security", (ctx) => { if (!isNetwork(ctx.user) || ctx.user.role_key !== "admin") throw new HttpError(403, "Apenas o administrador."); return { twofa: settings.get("twofa_mode", "off"), mail_ready: !!mailConfig().ready, turnstile: !!(TS_SITE && TS_SECRET) }; });
+route("PUT", "/auth/security", (ctx) => { if (!isNetwork(ctx.user) || ctx.user.role_key !== "admin") throw new HttpError(403, "Apenas o administrador.");
+  const m = ctx.body?.twofa; if (!["off", "hq", "all"].includes(m)) bad("Opção inválida."); if (m !== "off" && !mailConfig().ready) bad("Configure o envio de e-mail primeiro (o código vai por e-mail).");
+  settings.set("twofa_mode", m); log(ctx.user.id, null, "seguranca", `Confirmação em 2 etapas: ${m === "off" ? "desligada" : m === "hq" ? "só franqueadora" : "todos"}`); return { ok: true }; });
 route("POST", "/auth/logout", (ctx) => { ctx.setCookie = cookieHeader("", true); return { ok: true }; }, { auth: false });
 
 /* Esqueci minha senha: link por e-mail válido por 1 hora, uso único.
