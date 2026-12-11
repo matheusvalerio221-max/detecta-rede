@@ -70,6 +70,7 @@ const titles = Object.fromEntries(NAV.flatMap(g => g.items.map(([k, n]) => [k, n
 function render() {
   const root = $("#root");
   if (!state.me) { root.innerHTML = loginView(); bindLogin(); return; }
+  if (state.taskLink) { const id = state.taskLink; state.taskLink = null; state.taskOpen = id; if (state.view !== "task") { go("task"); return; } }
   if (state.libLink) { const id = state.libLink; state.libLink = null; api(`/lib/${id}/info`).then(it => { state.uniTab = "lib"; state.libFolder = it.type === "folder" ? it.id : it.parent_id || null; state.libAutoOpen = it.type === "file" ? it.id : null; go("uni"); }).catch(() => toast("Esse material não está mais disponível.")); }
   root.innerHTML = `<div class="app">
     <aside class="sb" id="sb"><div class="logo"><div class="mark">D</div><div><b>Detecta Rede</b><small>Gestão da rede de franquias</small></div></div><div class="brand"><img src="/logo-detecta.png" alt="Detecta — Manejo e Controle Integrado de Pragas Urbanas"></div>
@@ -255,7 +256,7 @@ function unitModal(u) {
   const bg = modal(u.id ? "Editar unidade" : "Nova unidade", `
     <div class="msec"><h4>${I.units} Dados da empresa</h4>
       <div class="ugrid g-cnpj"><div><label class="f">CNPJ</label><div class="row" style="gap:6px;flex-wrap:nowrap"><input class="in" name="cnpj" value="${esc(u.cnpj || "")}" placeholder="00.000.000/0000-00"><button type="button" class="btn" id="cnpjBtn">Buscar</button></div></div>${F("razao_social", "Razão social")}</div>
-      <div class="ugrid g-lic">${F("name", "Nome da unidade", "required")}${F("licenca_num", "Licença sanitária nº")}${F("licenca_validade", "Validade da licença", 'type="date"')}</div>
+      <div class="ugrid g-lic">${F("name", "Nome da unidade", "required")}${F("licenca_num", "Licença sanitária nº")}${F("licenca_validade", "Validade da licença", 'type="date"')}</div><p class="small muted" style="margin:4px 0 0">🔔 O sistema avisa a unidade por e-mail e WhatsApp 30, 15 e 7 dias antes e no dia do vencimento da licença. A franqueadora recebe um resumo por e-mail.</p>
       <div class="ugrid g-end">${F("cep", "CEP", 'placeholder="00000-000"')}${F("endereco", "Endereço")}${F("numero", "Número")}</div>
       <div class="ugrid g-bai">${F("complemento", "Complemento")}${F("bairro", "Bairro")}${F("city", "Cidade")}<div><label class="f">UF</label><input class="in" name="state" value="${esc(u.state || "SP")}" maxlength="2"></div></div>
       <div class="ugrid g-fr">${F("franchisee", "Franqueado responsável")}<div><label class="f">Inauguração</label><input class="in" name="opened_at" type="date" value="${u.opened_at ? u.opened_at.slice(0, 10) : ""}"></div>
@@ -388,15 +389,84 @@ async function taskModal(pre = {}, after) {
 views.task = async () => {
   const list = await api("/tasks");
   const late = t => t.status !== "concluida" && t.due_date && new Date(t.due_date) < new Date(new Date().toDateString());
-  $("#view").innerHTML = hd("Tarefas", "Planos de ação e pendências, com prazo e responsável. Chamados geram tarefas aqui.", can("tasks", 1) ? `<button class="btn p" id="newTask">+ Tarefa</button>` : "") +
+  $("#view").innerHTML = hd("Tarefas", "Planos de ação e pendências, com prazo e responsável. Chamados geram tarefas aqui.", (isNet() && can("tasks", 1) ? `<button class="btn" id="recTask">↻ Tarefas recorrentes</button> ` : "") + (can("tasks", 1) ? `<button class="btn p" id="newTask">+ Tarefa</button>` : "")) +
     `<div class="card">${list.length ? `<div class="tw"><table><tr><th></th><th>Tarefa</th><th>Origem</th><th>Unidade</th><th>Responsável</th><th>Prazo</th><th>Prioridade</th><th>Status</th></tr>
-    ${list.map(t => `<tr class="rowc" data-id="${t.id}"><td><input type="checkbox" data-done="${t.id}" ${t.status === "concluida" ? "checked" : ""} ${can("tasks", 2) ? "" : "disabled"} style="accent-color:var(--brand);width:16px;height:16px"></td><td ${t.status === "concluida" ? 'style="text-decoration:line-through;color:var(--ink-3)"' : ""}>${esc(t.title)}</td><td><span class="pill n">${esc(t.source)}</span></td><td class="small">${esc(t.unit_name || "—")}</td><td>${esc(t.assigned_name || "—")}</td><td class="num ${late(t) ? "" : ""}">${late(t) ? `<span class="pill late">${d(t.due_date)}</span>` : d(t.due_date)}</td><td>${pill(t.priority)}</td><td>${pill(t.status)}</td></tr>`).join("")}</table></div>` : '<div class="empty">Nenhuma tarefa.</div>'}</div>`;
+    ${list.map(t => `<tr class="rowc" data-id="${t.id}"><td><input type="checkbox" data-done="${t.id}" ${t.status === "concluida" ? "checked" : ""} ${can("tasks", 2) ? "" : "disabled"} style="accent-color:var(--brand);width:16px;height:16px"></td><td ${t.status === "concluida" ? 'style="text-decoration:line-through;color:var(--ink-3)"' : ""}>${esc(t.title)}${t.needs_proof ? (t.proof_at ? ` <span class="pill ok">📎 comprovante</span>` : ` <span class="pill warn">aguardando comprovante</span>`) : ""}</td><td><span class="pill n">${esc(t.source)}</span></td><td class="small">${esc(t.unit_name || "—")}</td><td>${esc(t.assigned_name || "—")}</td><td class="num ${late(t) ? "" : ""}">${late(t) ? `<span class="pill late">${d(t.due_date)}</span>` : d(t.due_date)}</td><td>${pill(t.priority)}</td><td>${pill(t.status)}</td></tr>`).join("")}</table></div>` : '<div class="empty">Nenhuma tarefa.</div>'}</div>`;
   $("#view").onclick = async e => {
     const cb = e.target.closest("[data-done]"); if (cb) { e.stopPropagation(); await api(`/tasks/${cb.dataset.done}`, { method: "PATCH", body: { status: cb.checked ? "concluida" : "aberta" } }); return loadView(); }
-    const tr = e.target.closest("tr.rowc"); if (tr && can("tasks", 2)) taskModal(list.find(t => t.id == tr.dataset.id), () => { toast("Tarefa atualizada"); loadView(); });
+    const tr = e.target.closest("tr.rowc"); if (tr) { const t = list.find(t => t.id == tr.dataset.id); if (t.needs_proof || !can("tasks", 2)) taskView(t); else taskModal(t, () => { toast("Tarefa atualizada"); loadView(); }); }
   };
   $("#newTask") && ($("#newTask").onclick = () => taskModal({}, () => { toast("Tarefa criada"); loadView(); }));
+  $("#recTask") && ($("#recTask").onclick = recurList);
+  if (state.taskOpen) { const t = list.find(x => x.id === state.taskOpen); state.taskOpen = null; if (t) taskView(t); else toast("Tarefa não encontrada."); }
 };
+
+/* tarefa com comprovante: ver, enviar arquivo, (franqueadora) recusar */
+async function taskView(t) {
+  const files = await api(`/tasks/${t.id}/files`).catch(() => []);
+  const late = t.status !== "concluida" && t.due_date && new Date(String(t.due_date).slice(0, 10) + "T23:59") < new Date();
+  const bg = modal(esc(t.title), `<div class="fg">
+    <div class="row small" style="gap:8px;flex-wrap:wrap">${t.unit_name ? `<span class="pill n">${esc(t.unit_name)}</span>` : ""}<span class="pill ${late ? "late" : "n"}">prazo ${d(t.due_date)}</span>${pill(t.status)}</div>
+    ${t.description ? `<p class="md" style="margin:0;white-space:pre-wrap">${esc(t.description)}</p>` : ""}
+    <div><label class="f">Comprovantes</label>${files.length ? files.map(f => `<div class="row small" style="gap:8px;margin:4px 0">📎 <a href="/api/tasks/files/${f.id}" target="_blank" rel="noopener">${esc(f.filename)}</a><span class="muted">${esc(f.user_name || "")} · ${dt(f.created_at)}</span></div>`).join("") : `<p class="small muted" style="margin:4px 0">Nenhum comprovante enviado ainda.</p>`}</div>
+    ${t.needs_proof || files.length ? `<div><label class="f">${files.length ? "Enviar outro arquivo" : "Enviar comprovante"}</label><label class="dropz">${IC.clip}<span id="pfTxt">Clique para escolher a foto ou o PDF do comprovante</span><input type="file" name="proof" accept=".pdf,.jpg,.jpeg,.png,.webp,.heic,.xlsx,.xls,.docx,.doc,.csv,.txt" multiple></label></div>` : ""}
+    ${isNet() ? `<div class="row" style="gap:8px">${t.proof_at ? `<button type="button" class="btn s" id="tkReopen">Recusar comprovante e reabrir</button>` : ""}${can("tasks", 2) ? `<button type="button" class="btn s" id="tkEdit">Editar tarefa</button>` : ""}</div>` : ""}</div>`,
+    async (o, f) => {
+      const fs = [...(f.querySelector("[name=proof]")?.files || [])]; if (!fs.length) return;
+      for (const file of fs) { if (file.size > 25 * 1048576) { toast(`${file.name}: maior que 25 MB`); throw new Error("x"); }
+        toast(`Enviando ${file.name}…`); const r = await fetch(`/api/tasks/${t.id}/files?filename=${encodeURIComponent(file.name)}`, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/octet-stream" }, body: file });
+        if (!r.ok) { const e = await r.json().catch(() => ({})); toast(e.error || "Erro ao enviar"); throw new Error("x"); } }
+      toast("Comprovante enviado. Tarefa concluída."); loadView();
+    }, "Enviar");
+  const fi = bg.querySelector("[name=proof]"); if (fi) fi.onchange = () => { bg.querySelector("#pfTxt").textContent = fi.files.length ? [...fi.files].map(x => x.name).join(", ") : "Clique para escolher a foto ou o PDF do comprovante"; };
+  const ro = bg.querySelector("#tkReopen"); if (ro) ro.onclick = async () => { if (!confirm("Reabrir a tarefa? A unidade volta a ser cobrada até enviar um comprovante novo.")) return; await api(`/tasks/${t.id}/reopen`, { method: "POST" }); bg.remove(); toast("Tarefa reaberta"); loadView(); };
+  const ed = bg.querySelector("#tkEdit"); if (ed) ed.onclick = () => { bg.remove(); taskModal(t, () => { toast("Tarefa atualizada"); loadView(); }); };
+}
+
+/* tarefas recorrentes (franqueadora) */
+const EVERY = { 1: "Todo mês", 2: "A cada 2 meses", 3: "A cada 3 meses", 6: "A cada 6 meses", 12: "Uma vez por ano" };
+async function recurList() {
+  const [rs, units] = await Promise.all([api("/tasks/recur"), api("/units")]);
+  const nm = (r) => r.units === "all" ? "Todas" : (() => { try { const ids = JSON.parse(r.units); return ids.length + " unidade" + (ids.length === 1 ? "" : "s"); } catch { return "—"; } })();
+  const bg = modal("Tarefas recorrentes", `<p class="small muted" style="margin-top:-4px">O sistema cria a tarefa para cada unidade no dia marcado, avisa por e-mail e WhatsApp e cobra o comprovante (3 dias antes, véspera, no dia e a cada 2 dias depois de vencer).</p>
+    ${rs.length ? `<div class="tw"><table class="fit"><tr><th>Tarefa</th><th>Frequência</th><th>Próximo envio</th><th>Unidades</th><th>Atrasadas</th><th></th></tr>${rs.map(r => `<tr><td><b>${esc(r.title)}</b>${r.active ? "" : ' <span class="pill n">pausada</span>'}${r.needs_proof ? '<br><span class="small muted">exige comprovante · prazo ' + r.due_days + " dias</span>" : ""}</td><td>${esc(EVERY[r.every_months])}<br><span class="small muted">dia ${r.send_day}</span></td><td>${d(r.next_run)}</td><td>${nm(r)}</td><td>${r.late ? `<span class="pill late">${r.late}</span>` : "0"}</td>
+      <td style="white-space:nowrap"><button type="button" class="btn s" data-ed="${r.id}">Editar</button> <button type="button" class="btn s" data-now="${r.id}" title="Cria agora a tarefa do período atual para as unidades">Enviar agora</button> <button type="button" class="btn s" data-del="${r.id}" aria-label="Excluir">${IC.x}</button></td></tr>`).join("")}</table></div>` : `<div class="empty"><p>Nenhuma tarefa recorrente ainda.</p></div>`}
+    <button type="button" class="btn p" id="rcNew" style="margin-top:10px">+ Nova tarefa recorrente</button>`, null);
+  bg.querySelector("[data-x]").textContent = "Fechar";
+  const again = () => { bg.remove(); recurList(); };
+  bg.querySelector("#rcNew").onclick = () => { bg.remove(); recurModal({}, units); };
+  bg.querySelectorAll("[data-ed]").forEach(b => b.onclick = () => { bg.remove(); recurModal(rs.find(r => r.id === +b.dataset.ed), units); });
+  bg.querySelectorAll("[data-now]").forEach(b => b.onclick = async () => { if (!confirm("Criar agora a tarefa do período atual e avisar as unidades?")) return; const r = await api(`/tasks/recur/${b.dataset.now}/now`, { method: "POST" }); toast(r.created ? `Tarefa enviada para ${r.created} unidade${r.created === 1 ? "" : "s"}` : "As unidades já tinham a tarefa deste período"); again(); loadView(); });
+  bg.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => { if (!confirm("Excluir esta tarefa recorrente? As tarefas já criadas continuam.")) return; await api(`/tasks/recur/${b.dataset.del}`, { method: "DELETE" }); toast("Excluída"); again(); });
+}
+function recurModal(pre, units) {
+  const us = units.filter(u => !u.is_hq && u.status !== "inativa");
+  let sel = []; try { sel = pre.units && pre.units !== "all" ? JSON.parse(pre.units) : []; } catch {}
+  const allU = !pre.id || pre.units === "all";
+  const t = new Date(); const nextDay = (day) => { const x = new Date(t.getFullYear(), t.getMonth(), day); if (x < new Date(t.toDateString())) x.setMonth(x.getMonth() + 1); return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")}`; };
+  const bg = modal(pre.id ? "Editar tarefa recorrente" : "Nova tarefa recorrente", `<div class="fg">
+    <div><label class="f">Título</label><input class="in" name="title" value="${esc(pre.title || "")}" placeholder="Ex.: Comprovante de investimento no Google Ads" required></div>
+    <div><label class="f">Descrição / orientação para a unidade</label><textarea class="in" name="description" rows="3" placeholder="Ex.: Envie o comprovante (print ou PDF) do valor investido no mês.">${esc(pre.description || "")}</textarea></div>
+    <div class="grid g2"><div><label class="f">Repetir</label><select class="in" name="every_months">${Object.entries(EVERY).map(([k, n]) => `<option value="${k}" ${+k === (pre.every_months || 1) ? "selected" : ""}>${n}</option>`).join("")}</select></div>
+      <div><label class="f">Dia do envio (1 a 28)</label><input class="in num" name="send_day" type="number" min="1" max="28" value="${pre.send_day || 1}" required></div></div>
+    <div class="grid g2"><div><label class="f">Prazo para a unidade (dias após o envio, 1 a 31)</label><input class="in num" name="due_days" type="number" min="1" max="31" value="${pre.due_days || 5}" required></div>
+      <div><label class="f">${pre.id ? "Próximo envio" : "Primeiro envio"}</label><input class="in" name="first_date" type="date" value="${esc(pre.next_run || nextDay(pre.send_day || 1))}" required></div></div>
+    <div class="grid g2"><div><label class="f">Prioridade</label><select class="in" name="priority">${["alta", "media", "baixa"].map(p => `<option value="${p}" ${(pre.priority || "alta") === p ? "selected" : ""}>${p === "media" ? "média" : p}</option>`).join("")}</select></div>
+      <div style="display:flex;flex-direction:column;gap:6px;justify-content:flex-end"><label class="small"><input type="checkbox" name="needs_proof" ${pre.needs_proof === 0 ? "" : "checked"}> Exigir comprovante (cobra até enviar)</label><label class="small"><input type="checkbox" name="active" ${pre.active === 0 ? "" : "checked"}> Ativa</label></div></div>
+    <div><label class="f">Unidades</label><label class="small" style="margin-right:14px"><input type="radio" name="uall" value="1" ${allU ? "checked" : ""}> Todas as unidades (${us.length})</label><label class="small"><input type="radio" name="uall" value="0" ${allU ? "" : "checked"}> Escolher</label>
+      <div id="rcUnits" class="fpick" style="margin-top:6px;${allU ? "display:none" : ""}">${us.map(u => `<label class="fp"><input type="checkbox" name="u" value="${u.id}" ${sel.includes(u.id) ? "checked" : ""}><span>${esc(u.name)}</span></label>`).join("")}</div></div>
+    <p class="small muted" id="rcHint" style="margin:0"></p></div>`,
+    async (o, f) => {
+      const units = o.uall === "1" ? "all" : [...f.querySelectorAll("[name=u]:checked")].map(x => +x.value);
+      const body = { title: o.title, description: o.description, every_months: +o.every_months, send_day: +o.send_day, due_days: +o.due_days, first_date: o.first_date, priority: o.priority, needs_proof: !!o.needs_proof, active: !!o.active, units };
+      await api(pre.id ? `/tasks/recur/${pre.id}` : "/tasks/recur", { method: pre.id ? "PUT" : "POST", body }); toast("Tarefa recorrente salva"); setTimeout(recurList, 300); loadView();
+    }, "Salvar");
+  bg.querySelectorAll("[name=uall]").forEach(r => r.onchange = () => { bg.querySelector("#rcUnits").style.display = r.value === "1" && r.checked ? "none" : ""; });
+  const hint = () => { const g = (n) => bg.querySelector(`[name=${n}]`).value; const fd = g("first_date"); if (!fd) return; const due = new Date(fd + "T12:00"); due.setDate(due.getDate() + (+g("due_days") || 0));
+    bg.querySelector("#rcHint").textContent = `Primeiro envio em ${fd.split("-").reverse().join("/")}, prazo até ${due.toLocaleDateString("pt-BR")}. Depois: ${EVERY[g("every_months")].toLowerCase()}, sempre no dia ${g("send_day")}.`; };
+  bg.querySelector("[name=send_day]").oninput = () => { const v = +bg.querySelector("[name=send_day]").value; if (v >= 1 && v <= 28 && !pre.id) bg.querySelector("[name=first_date]").value = nextDay(v); hint(); };
+  ["due_days", "every_months", "first_date"].forEach(n => bg.querySelector(`[name=${n}]`).addEventListener("input", hint)); bg.querySelector("[name=every_months]").onchange = hint; hint();
+}
 
 views.sec = async () => {
   const [users, roles, units] = await Promise.all([api("/users"), api("/roles"), api("/units")]);
@@ -426,6 +496,7 @@ views.sec = async () => {
 
 /* ---------- Boot ---------- */
 async function boot() {
+  const tk = location.hash.match(/task=(\d+)/); if (tk) { state.taskLink = +tk[1]; history.replaceState(null, "", location.pathname); } // link da tarefa enviado por e-mail/WhatsApp
   const lk = location.hash.match(/lib=(\d+)/); if (lk) { state.libLink = +lk[1]; history.replaceState(null, "", location.pathname); } // link de material enviado pela assistente no WhatsApp
   const m = location.hash.match(/reset=([\w-]{20,})/);
   if (m) { state.resetToken = m[1]; state.authMode = "reset"; state.me = null; return render(); } // link do e-mail

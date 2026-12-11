@@ -231,7 +231,16 @@ route("POST", "/aval/requests", (ctx) => {
       <p style="margin:20px 0"><a href="${link}" style="background:#00A651;color:#fff;text-decoration:none;padding:12px 18px;border-radius:10px;display:inline-block;font-weight:bold">Responder avaliação</a></p>
       <p style="font-size:12px;color:#5A6380">Se o botão não abrir, copie no navegador: ${E(link)}</p>`), `Avaliação da unidade: ${link}`, `aval:${id}`);
   }
-  return { ...r, link };
+  let wa = null;
+  if (b.whatsapp) { // manda o link pela assistente: grupo da unidade (se ativo) ou WhatsApp dos contatos
+    const msg = `📋 *Avaliação da unidade — ${unit.name}*\n\nA franqueadora enviou a avaliação ${b.period || "da unidade"} (${r.sheets.map(s => s.form_name).join(", ")}).\nAbra no celular, marque cada item e tire as fotos na hora (não precisa instalar nada).\nPrazo: ${new Date(r.due_at.replace(" ", "T") + "Z").toLocaleDateString("pt-BR")}.\n\n${link}`;
+    const grp = (() => { try { return get("select jid from wa_groups where unit_id=? and active=1 limit 1", unit.id); } catch { return null; } })();
+    let cs = []; try { cs = JSON.parse(unit.contacts || "[]"); } catch {}
+    const phones = grp ? [grp.jid] : [...new Set([...cs.map(c => c.whatsapp), unit.phone].map(p => String(p || "").replace(/\D/g, "")).filter(p => p.length >= 10))];
+    wa = phones.length ? (grp ? "grupo" : "contatos") : "sem_numero";
+    if (phones.length) import("./whatsapp.js").then(async ({ sendText }) => { for (const n of phones) { try { await sendText(n, msg); } catch (e) { console.error("aval whatsapp", e.message); } } });
+  }
+  return { ...r, link, wa };
 });
 route("PATCH", "/aval/requests/:id", (ctx) => { // prorrogar, devolver para correção, reabrir
   onlyHQ(ctx); const r = loadRequest(int(ctx.params.id)); const b = ctx.body;

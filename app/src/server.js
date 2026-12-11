@@ -14,6 +14,8 @@ import { initLib } from "./lib.js"; // Universidade › Biblioteca (pastas iguai
 import { initKb } from "./kb.js"; // Central de Conhecimento (base de texto da Assistente IA)
 import { initIa } from "./ia.js"; // Assistente IA: quem recebe as dúvidas e quem pode falar com ela
 import { initWhatsapp } from "./whatsapp.js"; // WhatsApp (Evolution API) + Groq
+import { initAlerts } from "./alerts.js";
+import { initRecur } from "./recur.js"; // tarefas recorrentes com comprovante // avisos automáticos de vencimento (licença sanitária e documentos)
 import { startMailer } from "./mail.js";
 import { resumeMedia } from "./media.js";
 import { seedIfEmpty } from "./seed.js";
@@ -97,6 +99,8 @@ initLib();
 initKb();
 initIa();
 initWhatsapp();
+initAlerts();
+initRecur();
 seedIfEmpty();
 startMailer();
 resumeMedia();

@@ -160,21 +160,38 @@ views.aval = async () => {
 function newAval(forms, units) {
   const act = forms.filter(f => f.active);
   const bg = modal("Nova avaliação", `<div class="fg">
-    <div class="grid g2"><div><label class="f">Unidade</label><select class="in" name="unit_id" required><option value="">Escolha…</option>${opt(units.filter(u => !u.is_hq && u.status !== "inativa"), "")}</select></div>
+    <div class="grid g2"><div><label class="f">Unidade</label><select class="in" name="unit_id" required><option value="">Escolha…</option><option value="all">★ Todas as unidades (${units.filter(u => !u.is_hq && u.status !== "inativa").length})</option>${opt(units.filter(u => !u.is_hq && u.status !== "inativa"), "")}</select></div>
     <div><label class="f">Referência</label><input class="in" name="period" value="${quarter()}"></div></div>
     <div><label class="f">Formulários</label><div class="fpick">${act.map(f => `<label class="fp"><input type="checkbox" name="f" value="${f.id}" checked><span class="fnum">${f.ord}</span><span style="flex:1"><b>${esc(f.name)}</b><small>${f.items.length} itens · ${esc(f.frequency || "")}</small></span><button type="button" class="linkbtn small" data-edf="${f.id}" title="Editar as perguntas deste formulário">Editar</button></label>`).join("")}</div>
       <div class="row small" style="margin-top:6px"><button type="button" class="linkbtn" data-all="1">Marcar todos</button><button type="button" class="linkbtn" data-all="0">Desmarcar</button></div></div>
     <div class="grid g2"><div><label class="f">Prazo para responder</label><select class="in" name="due_days"><option value="7">7 dias</option><option value="3">3 dias</option><option value="15">15 dias</option><option value="30">30 dias</option></select></div>
     <div><label class="f">Recado para o franqueado (opcional)</label><input class="in" name="note" placeholder="Ex.: atenção ao armazém"></div></div>
-    <label class="small"><input type="checkbox" name="email" checked> Enviar o link também por e-mail para a unidade</label></div>`,
+    <label class="small"><input type="checkbox" name="email" checked> Enviar o link também por e-mail para a unidade</label>
+    <label class="small"><input type="checkbox" name="whatsapp" checked> Enviar o link pelo WhatsApp da assistente (grupo da unidade, ou WhatsApp dos contatos)</label></div>`,
     async (o, f) => {
       const ids = [...f.querySelectorAll("[name=f]:checked")].map(x => +x.value); if (!ids.length) { toast("Escolha ao menos um formulário"); throw new Error("x"); }
-      const r = await api("/aval/requests", { method: "POST", body: { unit_id: o.unit_id, period: o.period, due_days: o.due_days, note: o.note, form_ids: ids, email: !!o.email } });
+      const body = { period: o.period, due_days: o.due_days, note: o.note, form_ids: ids, email: !!o.email, whatsapp: !!o.whatsapp };
+      if (o.unit_id === "all") {
+        const list = units.filter(u => !u.is_hq && u.status !== "inativa");
+        if (!confirm(`Criar a avaliação para as ${list.length} unidades de uma vez?`)) throw new Error("x");
+        const out = [];
+        for (const u of list) { try { out.push({ unit: u, r: await api("/aval/requests", { method: "POST", body: { ...body, unit_id: u.id } }) }); } catch (e) { out.push({ unit: u, err: e.message }); } }
+        shareAllModal(out); state.avalTab = "list"; loadView(); return;
+      }
+      const r = await api("/aval/requests", { method: "POST", body: { ...body, unit_id: o.unit_id } });
       const unit = units.find(u => u.id === +o.unit_id);
       shareModal(r, unit); state.avalTab = "list"; loadView();
     }, "Criar e gerar link");
   bg.querySelectorAll("[data-all]").forEach(b => b.onclick = () => bg.querySelectorAll("[name=f]").forEach(c => c.checked = b.dataset.all === "1"));
   bg.querySelectorAll("[data-edf]").forEach(b => b.onclick = e => { e.preventDefault(); e.stopPropagation(); formEditor(act.find(f => f.id === +b.dataset.edf)); });
+}
+function shareAllModal(out) {
+  const ok = out.filter(x => x.r), WA = { grupo: "enviado no grupo", contatos: "enviado aos contatos", sem_numero: "sem WhatsApp no cadastro" };
+  const bg = modal(`Avaliação criada para ${ok.length} unidade${ok.length === 1 ? "" : "s"}`, `<p class="small muted">Cada unidade recebeu o seu próprio link${ok.some(x => x.r.wa) ? " (WhatsApp da assistente conforme abaixo)" : ""}. Use os botões para reenviar se precisar.</p>
+    <div class="tw"><table class="fit"><tr><th>Unidade</th><th>WhatsApp</th><th></th></tr>${out.map((x, i) => `<tr><td><b>${esc(x.unit.name)}</b></td><td class="small">${x.err ? `<span class="pill bad">erro: ${esc(x.err)}</span>` : esc(WA[x.r.wa] || "não enviado")}</td>
+      <td>${x.r ? `<button type="button" class="btn s" data-cp="${i}">${IC.copy} Link</button> <a class="btn s" target="_blank" rel="noopener" href="${waLink(x.unit.phone, `Olá! A franqueadora Detecta enviou a avaliação ${x.r.period || "da unidade"} da ${x.r.unit_name}. Prazo: ${dday(x.r.due_at)}.\n\n${x.r.link}`)}">${IC.wa}</a>` : ""}</td></tr>`).join("")}</table></div>`, null);
+  bg.querySelectorAll("[data-cp]").forEach(b => b.onclick = () => copyText(out[+b.dataset.cp].r.link, "Link copiado"));
+  bg.querySelector("[data-x]").textContent = "Fechar";
 }
 function shareModal(r, unit) {
   const msg = `Olá! A franqueadora Detecta enviou a avaliação ${r.period || "da unidade"} da ${r.unit_name}. Abra no celular, marque cada item e tire as fotos na hora (não precisa instalar nada). Prazo: ${dday(r.due_at)}.\n\n${r.link}`;
