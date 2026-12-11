@@ -542,3 +542,35 @@ td{overflow-wrap:break-word}
 .robo.ok .rb-box{border-color:#00A651;background:#00A651}.robo.ok .rb-box::after{content:"";position:absolute;left:8px;top:3px;width:6px;height:13px;border:solid #fff;border-width:0 3px 3px 0;transform:rotate(45deg)}
 .rb-txt{flex:1;font-size:14px;color:#222}.rb-logo{display:flex;flex-direction:column;align-items:center;font-size:18px;line-height:1}.rb-logo small{font-size:9px;color:#777;margin-top:2px}
 @keyframes rbspin{to{transform:rotate(360deg)}}
+
+/* ---------- Nota mensal (visual novo) ---------- */
+.gm-month{display:flex;align-items:center;gap:4px}.gm-month .in{width:auto;min-width:170px}
+.gm-kpis{display:grid;grid-template-columns:1.6fr repeat(4,1fr);gap:12px;margin-bottom:12px}
+@media(max-width:900px){.gm-kpis{grid-template-columns:1fr 1fr}.gm-main{grid-column:1/-1}}
+.gm-kpi{display:flex;align-items:center;gap:12px;padding:16px}
+.gm-main{flex-direction:column;align-items:flex-start;gap:2px;background:linear-gradient(135deg,#1B1F66,#2b3190);color:#fff;border:0}
+.gm-main .l{font-size:12px;text-transform:uppercase;letter-spacing:.06em;opacity:.8}.gm-main .muted{color:#c9cdf0!important}
+.gm-big{font:800 44px/1 var(--disp)}.gm-main .gm-big{color:#fff}
+.gm-ic{font-size:26px;width:46px;height:46px;border-radius:14px;display:grid;place-items:center;background:var(--bg-2,#f3f5f9)}
+.gm-n{font:800 26px/1 var(--disp);margin-bottom:4px}
+.gm-lv.diamante .gm-ic{background:#e6f0ff}.gm-lv.ouro .gm-ic{background:#fff4d6}.gm-lv.prata .gm-ic{background:#eef0f3}.gm-lv.atencao .gm-ic{background:#ffe7e7}
+.gm-pils{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:14px;padding:16px;margin-bottom:12px}
+.gm-pt{display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;font-size:13px}
+.gm-auto{font-size:10.5px;font-weight:700;color:#0a7a3e;background:#e3f6ea;border-radius:20px;padding:2px 7px;white-space:nowrap}
+.gm-man{font-size:10.5px;color:var(--ink-3);background:#f0f2f5;border-radius:20px;padding:2px 7px}
+.gm-bar{height:8px;border-radius:6px;background:#eef0f4;overflow:hidden;margin-bottom:4px}.gm-bar i{display:block;height:100%;border-radius:6px;background:#2b6cb0}
+.gm-bar i.ok{background:#00A651}.gm-bar i.mid{background:#3b82f6}.gm-bar i.warn{background:#f59e0b}.gm-bar i.bad{background:#e5484d}
+.gm-card{padding:6px 8px}.gm-tab tr[data-u]{transition:background .15s}.gm-tab tr[data-u]:hover{background:#fafbfd}
+.gm-tab tr.lv-diamante td:first-child{box-shadow:inset 4px 0 0 #3b82f6}.gm-tab tr.lv-ouro td:first-child{box-shadow:inset 4px 0 0 #f5b301}.gm-tab tr.lv-prata td:first-child{box-shadow:inset 4px 0 0 #9aa3af}.gm-tab tr.lv-atencao td:first-child{box-shadow:inset 4px 0 0 #e5484d}
+.gm-pos{display:inline-grid;place-items:center;width:28px;height:28px;border-radius:50%;background:#f0f2f5;font-weight:800;font-size:13px;color:var(--ink-2)}
+.gm-pos.top1{background:#ffe9a8;color:#7a5600}.gm-pos.top2{background:#e6e9ee;color:#4b5563}.gm-pos.top3{background:#f6dcc7;color:#7c3f12}
+.gm-tr{display:block;font-size:11.5px;font-weight:700;margin:1px 0}.gm-tr.up{color:#0a7a3e}.gm-tr.down{color:#c2272d}.gm-tr.n{color:var(--ink-3);font-weight:500}
+.gm-cell{position:relative}.gm-cell .sc{font-weight:700;border-width:1.5px}
+.gm-cell.isauto .sc{background:#f0faf4;border-color:#9fdcb7;color:#0a6a35}
+.gm-bolt{position:absolute;top:-7px;right:-4px;font-size:12px;line-height:1;background:#fff;border-radius:50%;padding:1px}
+.gm-leg .gm-bolt{position:static;padding:0;background:none}
+.sc.tone-ok{border-color:#7fd3a3}.sc.tone-mid{border-color:#93b8f5}.sc.tone-warn{border-color:#f4c46a}.sc.tone-bad{border-color:#f19a9d}
+.gm-ring{--p:0;width:54px;height:54px;border-radius:50%;display:grid;place-items:center;background:conic-gradient(var(--c,#2b6cb0) calc(var(--p)*1%),#eef0f4 0)}
+.gm-ring::before{content:"";grid-area:1/1;width:42px;height:42px;border-radius:50%;background:#fff}.gm-ring .gn{grid-area:1/1;position:relative;font:800 15px var(--disp)!important}
+.gm-ring.ok{--c:#00A651}.gm-ring.mid{--c:#3b82f6}.gm-ring.warn{--c:#f59e0b}.gm-ring.bad{--c:#e5484d}.gm-ring.n{--c:#cbd2dc}
+.gm-leg{display:flex;flex-direction:column;gap:4px;margin-top:10px}

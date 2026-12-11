@@ -36,17 +36,62 @@ const monthOk = (m) => /^\d{4}-(0[1-9]|1[0-2])$/.test(m || "");
 const prevMonth = (m) => { const [y, mo] = m.split("-").map(Number); const d = new Date(Date.UTC(y, mo - 2, 1)); return d.toISOString().slice(0, 7); };
 const thisMonth = () => new Date(Date.now() - 3 * 3600e3).toISOString().slice(0, 7);
 
+/* ---------- notas automáticas (o que o portal já mede) ----------
+   Padrão: avaliação fechada no mês (ou a última antes do fim do mês).
+   Tempo de resposta: % no prazo de tarefas/comprovantes, avaliações respondidas e chamados da franqueadora respondidos.
+   Resolução de problemas: % de planos de ação (avaliação/checklist/chamado) concluídos no prazo + chamados da franqueadora resolvidos.
+   Só conta o que já venceu ou já foi feito; sem nada no mês, o pilar fica para preencher à mão. */
+const AUTO = { padrao: /padr/i, tempo: /tempo|resposta|prazo/i, resol: /resolu|problema|plano/i };
+export function autoKeys(cfg = gestaoConfig()) { const k = {}; for (const p of cfg.pilares) for (const [t, re] of Object.entries(AUTO)) if (!k[t] && re.test(p.name)) { k[t] = p.key; break; } return k; }
+const pctOf = (ok, total) => total ? Math.round(ok / total * 100) : null;
+export function autoScores(unitId, month, cfg = gestaoConfig()) {
+  const keys = autoKeys(cfg), out = {}; if (!Object.keys(keys).length) return out;
+  const start = month + "-01", [y, m] = month.split("-").map(Number), end = new Date(Date.UTC(y, m, 1)).toISOString().slice(0, 10);
+  const nowS = new Date().toISOString().replace("T", " ").slice(0, 19), today = new Date(Date.now() - 3 * 3600e3).toISOString().slice(0, 10);
+  const q = (sql, ...a) => { try { return all(sql, ...a); } catch { return []; } };
+  if (keys.padrao) {
+    let rows = q("select pct, closed_at from aval_requests where unit_id=? and status='fechado' and pct is not null and closed_at>=? and closed_at<? order by closed_at desc", unitId, start, end);
+    let how = "avaliação fechada no mês";
+    if (!rows.length) { rows = q("select pct, closed_at from aval_requests where unit_id=? and status='fechado' and pct is not null and closed_at<? order by closed_at desc limit 1", unitId, end); how = "última avaliação fechada"; }
+    if (rows.length) out[keys.padrao] = { v: Math.round(rows.reduce((a, r) => a + r.pct, 0) / rows.length), det: `${how} (${String(rows[0].closed_at).slice(0, 10).split("-").reverse().join("/")})` };
+  }
+  if (keys.tempo) {
+    const tk = q(`select due_date, done_at, status from tasks where unit_id=? and due_date>=? and due_date<? and source not in ('avaliacao','checklist','chamado') and (status='concluida' or due_date<?)`, unitId, start, end, today);
+    const tOk = tk.filter(t => t.status === "concluida" && t.done_at && String(t.done_at).slice(0, 10) <= String(t.due_date).slice(0, 10)).length;
+    const av = q("select due_at, submitted_at from aval_requests where unit_id=? and due_at>=? and due_at<? and (submitted_at is not null or due_at<?)", unitId, start, end, nowS);
+    const aOk = av.filter(a => a.submitted_at && a.submitted_at <= a.due_at).length;
+    const ch = q(`select t.sla_due, (select min(m.created_at) from ticket_messages m join users mu on mu.id=m.user_id where m.ticket_id=t.id and mu.unit_id=t.unit_id) answered
+      from tickets t join users cu on cu.id=t.created_by where t.unit_id=? and cu.unit_id is null and t.created_at>=? and t.created_at<? and t.sla_due<?`, unitId, start, end, nowS);
+    const cOk = ch.filter(c => c.answered && c.answered <= c.sla_due).length;
+    const total = tk.length + av.length + ch.length, ok = tOk + aOk + cOk;
+    if (total) out[keys.tempo] = { v: pctOf(ok, total), det: `${ok} de ${total} no prazo (tarefas ${tOk}/${tk.length}, avaliações ${aOk}/${av.length}, chamados ${cOk}/${ch.length})` };
+  }
+  if (keys.resol) {
+    const pa = q(`select due_date, done_at, status from tasks where unit_id=? and source in ('avaliacao','checklist','chamado') and due_date>=? and due_date<? and (status='concluida' or due_date<?)`, unitId, start, end, today);
+    const pOk = pa.filter(t => t.status === "concluida" && t.done_at && String(t.done_at).slice(0, 10) <= String(t.due_date).slice(0, 10)).length;
+    const ch = q(`select t.status from tickets t join users cu on cu.id=t.created_by where t.unit_id=? and cu.unit_id is null and t.created_at>=? and t.created_at<? and (t.status='resolvido' or t.sla_due<?)`, unitId, start, end, nowS);
+    const cOk = ch.filter(c => c.status === "resolvido").length;
+    const total = pa.length + ch.length, ok = pOk + cOk;
+    if (total) out[keys.resol] = { v: pctOf(ok, total), det: `${ok} de ${total} resolvidos (planos de ação ${pOk}/${pa.length}, chamados ${cOk}/${ch.length})` };
+  }
+  return out;
+}
+
 export function ranking(month = null, unitId = null) {
   const cfg = gestaoConfig();
-  const m = month || get("select max(month) m from gestao_notas")?.m || null;
+  const m = month || get("select max(month) m from gestao_notas")?.m || prevMonth(thisMonth());
   if (!m) return { month: null, rows: [], pilares: cfg.pilares.map(p => ({ ...p, avg: null })), config: cfg };
   const pm = prevMonth(m);
   const units = all(`select id, name, city from units where is_hq=0 and status<>'inativa' ${unitId ? "and id=" + Number(unitId) : ""} order by name`);
   const notas = Object.fromEntries(all("select * from gestao_notas where month in (?,?)", m, pm).map(n => [`${n.unit_id}|${n.month}`, { ...n, scores: JSON.parse(n.scores || "{}") }]));
+  const merged = (uid, mm, n) => { const a = autoScores(uid, mm, cfg), sc = { ...Object.fromEntries(Object.entries(a).map(([k, x]) => [k, x.v])), ...(n?.scores || {}) }; return { a, sc, nota: calcNota(sc, cfg) }; };
   const rows = units.map(u => {
     const n = notas[`${u.id}|${m}`], p = notas[`${u.id}|${pm}`];
-    const weakest = n ? cfg.pilares.filter(pl => Number.isFinite(+n.scores[pl.key]) && n.scores[pl.key] !== "").sort((a, b) => n.scores[a.key] - n.scores[b.key])[0] : null;
-    return { unit_id: u.id, unit_name: u.name, city: u.city, nota: n?.nota ?? null, prev: p?.nota ?? null, nivel: nivelOf(n?.nota, cfg), scores: n?.scores || {}, weakest: weakest?.name || null, obs: n?.obs || null };
+    const cur = merged(u.id, m, n), prv = p ? { nota: p.nota } : null;
+    const sc = cur.sc;
+    const weakest = cfg.pilares.filter(pl => Number.isFinite(+sc[pl.key]) && sc[pl.key] !== "").sort((a, b) => sc[a.key] - sc[b.key])[0];
+    const auto = Object.fromEntries(Object.entries(cur.a).filter(([k]) => n?.scores?.[k] === undefined || n?.scores?.[k] === ""));
+    return { unit_id: u.id, unit_name: u.name, city: u.city, nota: cur.nota, prev: prv?.nota ?? null, nivel: nivelOf(cur.nota, cfg), scores: sc, manual: n?.scores || {}, auto, auto_all: cur.a, weakest: weakest?.name || null, obs: n?.obs || null };
   }).sort((a, b) => (b.nota ?? -1) - (a.nota ?? -1));
   const pilares = cfg.pilares.map(p => { const v = rows.map(r => +r.scores[p.key]).filter(x => Number.isFinite(x) && x >= 0); return { ...p, avg: v.length ? Math.round(v.reduce((a, b) => a + b, 0) / v.length) : null }; });
   return { month: m, rows, pilares, config: cfg };
@@ -64,7 +109,8 @@ route("GET", "/gestao", (ctx) => {
 route("GET", "/gestao/history/:unit", (ctx) => {
   const uid = Number(ctx.params.unit); if (!isNetwork(ctx.user) && uid !== Number(ctx.user.unit_id)) throw new HttpError(403, "Sem acesso.");
   const cfg = gestaoConfig();
-  return all("select month, nota, scores, obs from gestao_notas where unit_id=? order by month desc limit 12", uid).map(n => ({ ...n, scores: JSON.parse(n.scores || "{}"), nivel: nivelOf(n.nota, cfg) })).reverse();
+  return all("select month, nota, scores, obs from gestao_notas where unit_id=? order by month desc limit 12", uid).map(n => { const man = JSON.parse(n.scores || "{}"), a = autoScores(uid, n.month, cfg);
+    const sc = { ...Object.fromEntries(Object.entries(a).map(([k, x]) => [k, x.v])), ...man }, nota = calcNota(sc, cfg); return { ...n, scores: sc, nota, nivel: nivelOf(nota, cfg) }; }).reverse();
 });
 route("PUT", "/gestao/:unit/:month", (ctx) => {
   if (!isNetwork(ctx.user) || !can(ctx.user, "units", 2)) throw new HttpError(403, "Apenas a franqueadora lança a nota mensal.");
@@ -72,7 +118,8 @@ route("PUT", "/gestao/:unit/:month", (ctx) => {
   const u = get("select * from units where id=?", uid); if (!u) bad("Unidade não encontrada.");
   const cfg = gestaoConfig(); const scores = {};
   for (const p of cfg.pilares) { const v = ctx.body.scores?.[p.key]; if (v === "" || v === null || v === undefined) continue; const n = +v; if (!Number.isFinite(n) || n < 0 || n > 100) bad(`${p.name}: nota de 0 a 100.`); scores[p.key] = Math.round(n * 10) / 10; }
-  const nota = calcNota(scores, cfg);
+  const auto = Object.fromEntries(Object.entries(autoScores(uid, m, cfg)).map(([k, x]) => [k, x.v]));
+  const nota = calcNota({ ...auto, ...scores }, cfg); // o que não foi digitado usa a nota automática
   run(`insert into gestao_notas(unit_id,month,scores,nota,obs,updated_by,updated_at) values(?,?,?,?,?,?,datetime('now'))
     on conflict(unit_id,month) do update set scores=excluded.scores, nota=excluded.nota, obs=excluded.obs, updated_by=excluded.updated_by, updated_at=excluded.updated_at`,
     uid, m, JSON.stringify(scores), nota, ctx.body.obs?.trim() || null, ctx.user.id);

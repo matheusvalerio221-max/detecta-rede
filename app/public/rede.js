@@ -164,7 +164,7 @@ function newAval(forms, units) {
     <div><label class="f">Referência</label><input class="in" name="period" value="${quarter()}"></div></div>
     <div><label class="f">Formulários</label><div class="fpick">${act.map(f => `<label class="fp"><input type="checkbox" name="f" value="${f.id}" checked><span class="fnum">${f.ord}</span><span style="flex:1"><b>${esc(f.name)}</b><small>${f.items.length} itens · ${esc(f.frequency || "")}</small></span><button type="button" class="linkbtn small" data-edf="${f.id}" title="Editar as perguntas deste formulário">Editar</button></label>`).join("")}</div>
       <div class="row small" style="margin-top:6px"><button type="button" class="linkbtn" data-all="1">Marcar todos</button><button type="button" class="linkbtn" data-all="0">Desmarcar</button></div></div>
-    <div class="grid g2"><div><label class="f">Prazo para responder</label><select class="in" name="due_days"><option value="7">7 dias</option><option value="3">3 dias</option><option value="15">15 dias</option><option value="30">30 dias</option></select></div>
+    <div class="grid g2"><div><label class="f">Prazo para responder (1 a 31 dias, ou escolha a data)</label><div class="row" style="gap:8px;flex-wrap:wrap;align-items:center"><input class="in num" name="due_days" type="number" min="1" max="31" step="1" value="7" style="width:80px" required><span class="small muted">dias · até</span><input class="in" name="due_date" type="date" style="flex:1 1 150px;min-width:150px"></div></div>
     <div><label class="f">Recado para o franqueado (opcional)</label><input class="in" name="note" placeholder="Ex.: atenção ao armazém"></div></div>
     <label class="small"><input type="checkbox" name="email" checked> Enviar o link também por e-mail para a unidade</label>
     <label class="small"><input type="checkbox" name="whatsapp" checked> Enviar o link pelo WhatsApp da assistente (grupo da unidade, ou WhatsApp dos contatos)</label></div>`,
@@ -183,6 +183,16 @@ function newAval(forms, units) {
       shareModal(r, unit); state.avalTab = "list"; loadView();
     }, "Criar e gerar link");
   bg.querySelectorAll("[data-all]").forEach(b => b.onclick = () => bg.querySelectorAll("[name=f]").forEach(c => c.checked = b.dataset.all === "1"));
+  { // prazo: número de dias (1 a 31) ou a data final — um atualiza o outro
+    const dd = bg.querySelector("[name=due_days]"), dt0 = bg.querySelector("[name=due_date]"), today = () => { const t = new Date(); t.setHours(0, 0, 0, 0); return t; };
+    const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    const lim = (n) => { const a = new Date(today()); a.setDate(a.getDate() + n); return iso(a); };
+    dt0.min = lim(1); dt0.max = lim(31);
+    const fromDays = () => { let n = Math.round(+dd.value || 0); if (n >= 1) { n = Math.min(31, n); dt0.value = lim(n); } };
+    dd.oninput = fromDays; dd.onchange = () => { dd.value = Math.max(1, Math.min(31, Math.round(+dd.value || 7))); fromDays(); };
+    dt0.onchange = () => { if (!dt0.value) return; const n = Math.round((new Date(dt0.value + "T00:00:00") - today()) / 864e5); if (n < 1 || n > 31) { toast("Escolha uma data entre amanhã e 31 dias"); fromDays(); return; } dd.value = n; };
+    fromDays();
+  }
   bg.querySelectorAll("[data-edf]").forEach(b => b.onclick = e => { e.preventDefault(); e.stopPropagation(); formEditor(act.find(f => f.id === +b.dataset.edf)); });
 }
 function shareAllModal(out) {
@@ -317,29 +327,49 @@ views.gest = async () => {
     return;
   }
   const pl = cfg.pilares;
-  $("#view").innerHTML = `<div class="hd"><div><div class="eyebrow">Manual de Gestão</div><h2>Nota mensal das unidades</h2><p>Lance a nota de 0 a 100 em cada pilar. O sistema calcula a nota final pelos pesos e define o nível. O pilar Padrão sugere a nota da última avaliação fechada.</p></div>
-    <div class="act"><input class="in" type="month" id="gMonth" value="${m}" style="width:auto">${can("security", 2) ? `<button class="btn" id="gCfg">Pilares e níveis</button>` : ""}${g.can_edit ? `<button class="btn p" id="gSave" disabled>${IC.check} Salvar notas</button>` : ""}</div></div>
-    <div class="card" style="padding:6px 8px"><div class="tw"><table class="gtab fit"><colgroup><col style="width:21%">${pl.map(() => `<col style="width:${(57 / pl.length).toFixed(2)}%">`).join("")}<col style="width:9%"><col style="width:13%"></colgroup>
-      <tr><th>Unidade</th>${pl.map(p => `<th title="${esc(p.desc || "")}">${esc(p.name)}<span class="pw">peso ${p.weight}</span></th>`).join("")}<th>Nota</th><th>Nível</th></tr>
-      ${g.rows.map(r => `<tr data-u="${r.unit_id}"><td><div class="gu"><div style="min-width:0"><b class="ell" title="${esc(r.unit_name)}">${esc(r.unit_name)}</b><span class="small muted">${r.prev != null ? `mês anterior ${nf(r.prev)}` : "sem nota anterior"}</span></div>${g.can_edit ? `<button type="button" class="obsb ${r.obs ? "has" : ""}" data-obs title="${r.obs ? "Observação: " + esc(r.obs) : "Adicionar observação para o franqueado"}">${IC.text}</button>` : ""}</div></td>
-        ${pl.map(p => `<td><input class="in num sc" type="number" min="0" max="100" step="1" name="${p.key}" value="${r.scores[p.key] ?? ""}" ${g.can_edit ? "" : "disabled"} placeholder="${p.key === "p5" && r.padrao_sugerido != null ? nf(r.padrao_sugerido) : "–"}">${p.key === "p5" && r.padrao_sugerido != null && g.can_edit ? `<button type="button" class="linkbtn small" data-sug="${r.padrao_sugerido}">usar ${nf(r.padrao_sugerido)}</button>` : ""}</td>`).join("")}
-        <td><b class="gn">${nf(r.nota)}</b></td><td class="gl">${lvl(r.nivel)}</td></tr>`).join("")}</table></div></div>
-    <p class="small muted" style="margin-top:10px">Digite as notas de quantas unidades quiser e clique em <b>Salvar notas</b>. Linhas em amarelo ainda não foram salvas. Faixas: Diamante ≥ ${cfg.niveis.diamante} · Ouro ≥ ${cfg.niveis.ouro} · Prata ≥ ${cfg.niveis.prata} · abaixo disso, Atenção. Pilar em branco não entra na conta.</p>`;
-  $("#gMonth").onchange = e => { if ($("#view").querySelector("tr.dirty") && !confirm("Há notas não salvas. Trocar de mês mesmo assim?")) { e.target.value = m; return; } state.gestMonth = e.target.value; loadView(); };
+  const autoKeys = new Set(g.rows.flatMap(r => Object.keys(r.auto_all || {})));
+  const autoPil = pl.filter(p => autoKeys.has(p.key) || /padr|tempo|resposta|resolu/i.test(p.name)).map(p => p.key);
+  const withNota = g.rows.filter(r => r.nota != null), avg = withNota.length ? withNota.reduce((a, r) => a + r.nota, 0) / withNota.length : null;
+  const cnt = k => g.rows.filter(r => r.nivel === k).length;
+  const shift = d => { const [y, mo] = m.split("-").map(Number); const t = new Date(Date.UTC(y, mo - 1 + d, 1)); return t.toISOString().slice(0, 7); };
+  const trend = r => r.prev == null || r.nota == null ? `<span class="gm-tr n">sem mês anterior</span>` : (() => { const d = Math.round((r.nota - r.prev) * 10) / 10; return `<span class="gm-tr ${d > 0 ? "up" : d < 0 ? "down" : "n"}">${d > 0 ? "▲" : d < 0 ? "▼" : "■"} ${d > 0 ? "+" : ""}${nf(d)} vs ${nf(r.prev)}</span>`; })();
+  const ring = v => { const pc = v == null ? 0 : Math.max(0, Math.min(100, v)); return `<div class="gm-ring ${tone(v)}" style="--p:${pc}"><b class="gn">${nf(v)}</b></div>`; };
+  const cell = (r, p) => { const au = r.auto[p.key], man = r.manual[p.key], v = man !== undefined && man !== "" ? man : au ? au.v : "";
+    return `<td><div class="gm-cell ${au ? "isauto" : ""}" ${au ? `title="Automático: ${esc(au.det)}. Digite para corrigir."` : r.auto_all?.[p.key] ? `title="Automático seria ${r.auto_all[p.key].v} (${esc(r.auto_all[p.key].det)}). Apague para voltar ao automático."` : ""}>
+      <input class="in num sc tone-${tone(v === "" ? null : +v)}" type="number" min="0" max="100" step="1" name="${p.key}" value="${v}" ${au ? 'data-auto="1"' : ""} ${g.can_edit ? "" : "disabled"} placeholder="–">${au ? '<span class="gm-bolt">⚡</span>' : ""}</div></td>`; };
+  $("#view").innerHTML = `<div class="hd gm-hd"><div><div class="eyebrow">Manual de Gestão</div><h2>Nota mensal das unidades</h2><p>Os pilares com ⚡ são calculados sozinhos pelo portal (avaliações, tarefas e chamados). Os demais você lança de 0 a 100. A nota final é a média ponderada pelos pesos.</p></div>
+    <div class="act"><div class="gm-month"><button type="button" class="btn s" id="gPrev" aria-label="Mês anterior">‹</button><input class="in" type="month" id="gMonth" value="${m}"><button type="button" class="btn s" id="gNext" aria-label="Próximo mês">›</button></div>${can("security", 2) ? `<button class="btn" id="gCfg">Pilares e níveis</button>` : ""}${g.can_edit ? `<button class="btn p" id="gSave" disabled>${IC.check} Salvar notas</button>` : ""}</div></div>
+    <div class="gm-kpis">
+      <div class="card gm-kpi gm-main"><span class="l">Média da rede · ${esc(monthLabel(m))}</span><div class="gm-big ${tone(avg)}">${nf(avg)}</div><span class="small muted">${withNota.length} de ${g.rows.length} unidades com nota</span></div>
+      ${[["diamante", "💎"], ["ouro", "🥇"], ["prata", "🥈"], ["atencao", "⚠️"]].map(([k, ic]) => `<div class="card gm-kpi gm-lv ${k}"><span class="gm-ic">${ic}</span><div><div class="gm-n">${cnt(k)}</div>${lvl(k)}</div></div>`).join("")}
+    </div>
+    <div class="card gm-pils">${pl.map(p => { const v = g.pilares?.find(x => x.key === p.key)?.avg ?? null; return `<div class="gm-pil" title="${esc(p.desc || "")}"><div class="gm-pt"><b>${esc(p.name)}</b>${autoPil.includes(p.key) ? '<span class="gm-auto">⚡ automático</span>' : '<span class="gm-man">manual</span>'}</div><div class="gm-bar"><i class="${tone(v)}" style="width:${v ?? 0}%"></i></div><div class="small muted">média ${nf(v)} · peso ${p.weight}</div></div>`; }).join("")}</div>
+    <div class="card gm-card"><div class="tw"><table class="gtab gm-tab fit"><colgroup><col style="width:4%"><col style="width:20%">${pl.map(() => `<col style="width:${(52 / pl.length).toFixed(2)}%">`).join("")}<col style="width:10%"><col style="width:14%"></colgroup>
+      <tr><th>#</th><th>Unidade</th>${pl.map(p => `<th title="${esc(p.desc || "")}">${esc(p.name)}${autoPil.includes(p.key) ? " ⚡" : ""}<span class="pw">peso ${p.weight}</span></th>`).join("")}<th>Nota</th><th>Nível</th></tr>
+      ${g.rows.map((r, i) => `<tr data-u="${r.unit_id}" class="lv-${r.nivel || "none"}"><td><span class="gm-pos ${i < 3 && r.nota != null ? "top" + (i + 1) : ""}">${r.nota != null ? i + 1 : "–"}</span></td><td><div class="gu"><div style="min-width:0"><b class="ell" title="${esc(r.unit_name)}">${esc(r.unit_name)}</b>${trend(r)}${r.weakest && r.nota != null ? `<span class="small muted ell">ponto fraco: ${esc(r.weakest)}</span>` : ""}</div>${g.can_edit ? `<button type="button" class="obsb ${r.obs ? "has" : ""}" data-obs title="${r.obs ? "Observação: " + esc(r.obs) : "Adicionar observação para o franqueado"}">${IC.text}</button>` : ""}</div></td>
+        ${pl.map(p => cell(r, p)).join("")}
+        <td>${ring(r.nota)}</td><td class="gl">${lvl(r.nivel)}</td></tr>`).join("")}</table></div></div>
+    <div class="gm-leg small muted"><span><span class="gm-bolt">⚡</span> automático: Padrão = avaliação fechada · Tempo de resposta = tarefas, comprovantes, avaliações e chamados no prazo · Resolução = planos de ação e chamados resolvidos. Digite por cima para corrigir; apague para voltar ao automático.</span>
+      <span>Faixas: 💎 Diamante ≥ ${cfg.niveis.diamante} · 🥇 Ouro ≥ ${cfg.niveis.ouro} · 🥈 Prata ≥ ${cfg.niveis.prata} · ⚠️ abaixo disso, Atenção. Pilar em branco não entra na conta. Linhas em amarelo ainda não foram salvas.</span></div>`;
+  const goMonth = (v) => { if ($("#view").querySelector("tr.dirty") && !confirm("Há notas não salvas. Trocar de mês mesmo assim?")) { $("#gMonth").value = m; return; } state.gestMonth = v; loadView(); };
+  $("#gMonth").onchange = e => goMonth(e.target.value); $("#gPrev").onclick = () => goMonth(shift(-1)); $("#gNext").onclick = () => goMonth(shift(1));
   const calc = tr => { let s = 0, w = 0; pl.forEach(p => { const v = tr.querySelector(`[name=${p.key}]`).value; if (v !== "") { s += Math.min(100, Math.max(0, +v)) * p.weight; w += p.weight; } }); return w ? Math.round(s / w * 10) / 10 : null; };
   const obsMap = {}; const sb = $("#gSave");
   const mark = tr => { tr.classList.add("dirty"); if (sb) { sb.disabled = false; const n = $("#view").querySelectorAll("tr.dirty").length; sb.innerHTML = `${IC.check} Salvar notas (${n})`; } };
   $("#view").querySelectorAll("tr[data-u]").forEach(tr => {
     const r = g.rows.find(x => x.unit_id === +tr.dataset.u); obsMap[r.unit_id] = r.obs || "";
-    tr.querySelectorAll(".sc").forEach(i => i.oninput = () => { const v = calc(tr); tr.querySelector(".gn").textContent = nf(v); tr.querySelector(".gl").innerHTML = lvl(nivelJs(v, cfg)); mark(tr); });
-    tr.querySelector("[data-sug]")?.addEventListener("click", e => { const i = tr.querySelector("[name=p5]"); i.value = Math.round(+e.target.dataset.sug); i.oninput(); });
+    tr.querySelectorAll(".sc").forEach(i => i.oninput = () => {
+      const c = i.closest(".gm-cell"); if (i.dataset.auto) { delete i.dataset.auto; c.classList.remove("isauto"); c.querySelector(".gm-bolt")?.remove(); }
+      if (i.value === "" && r.auto_all?.[i.name]) { i.value = r.auto_all[i.name].v; i.dataset.auto = "1"; c.classList.add("isauto"); c.insertAdjacentHTML("beforeend", '<span class="gm-bolt">⚡</span>'); }
+      i.className = i.className.replace(/tone-\w+/, "tone-" + tone(i.value === "" ? null : +i.value));
+      const v = calc(tr); tr.querySelector("td:nth-last-child(2)").innerHTML = ring(v); tr.querySelector(".gl").innerHTML = lvl(nivelJs(v, cfg)); mark(tr); });
     const ob = tr.querySelector("[data-obs]"); if (ob) ob.onclick = () => { const v = prompt(`Observação para ${r.unit_name} (aparece para o franqueado):`, obsMap[r.unit_id]); if (v !== null) { obsMap[r.unit_id] = v; ob.classList.toggle("has", !!v.trim()); ob.title = v.trim() ? "Observação: " + v : "Adicionar observação para o franqueado"; mark(tr); } };
   });
   if (sb) sb.onclick = async () => {
     const rows = [...$("#view").querySelectorAll("tr.dirty")]; sb.disabled = true; let ok = 0;
-    for (const tr of rows) { const uid = +tr.dataset.u; const scores = {}; pl.forEach(p => scores[p.key] = tr.querySelector(`[name=${p.key}]`).value);
+    for (const tr of rows) { const uid = +tr.dataset.u; const scores = {}; pl.forEach(p => { const i = tr.querySelector(`[name=${p.key}]`); scores[p.key] = i.dataset.auto ? "" : i.value; }); // automáticos não são gravados: continuam se atualizando
       try { await api(`/gestao/${uid}/${m}`, { method: "PUT", body: { scores, obs: obsMap[uid] } }); tr.classList.remove("dirty"); ok++; } catch {} }
-    sb.innerHTML = `${IC.check} Salvar notas`; sb.disabled = !$("#view").querySelector("tr.dirty"); if (ok) toast(`${ok} unidade${ok > 1 ? "s" : ""} salva${ok > 1 ? "s" : ""}`);
+    sb.innerHTML = `${IC.check} Salvar notas`; sb.disabled = !$("#view").querySelector("tr.dirty"); if (ok) { toast(`${ok} unidade${ok > 1 ? "s" : ""} salva${ok > 1 ? "s" : ""}`); loadView(); }
   };
   const cb = $("#gCfg"); if (cb) cb.onclick = () => cfgModal(cfg);
 };

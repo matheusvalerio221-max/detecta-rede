@@ -167,11 +167,11 @@ function powWidget(box) {
   lb.onclick = async () => {
     if (lb.classList.contains("busy") || lb.classList.contains("ok")) return; lb.classList.add("busy");
     try {
-      const c = await fetch("/api/auth/challenge").then(r => r.json()); const enc = new TextEncoder(), need = c.bits; let n = 0;
+      const t0 = Date.now(), c = await fetch("/api/auth/challenge").then(r => r.json()); const enc = new TextEncoder(), need = c.bits; let n = 0;
       const lead = (b) => { let z = 0; for (const x of b) { if (x === 0) { z += 8; continue; } z += Math.clz32(x) - 24; break; } return z; };
       for (;;) { const batch = []; for (let i = 0; i < 256; i++, n++) { const k = n; batch.push(crypto.subtle.digest("SHA-256", enc.encode(c.salt + k)).then(h => [k, new Uint8Array(h)])); }
         const hit = (await Promise.all(batch)).find(([, h]) => lead(h) >= need); if (hit) { state.pow = { id: c.id, nonce: hit[0] - 0 }; break; } }
-      await new Promise(r => setTimeout(r, 300)); lb.classList.remove("busy"); lb.classList.add("ok");
+      await new Promise(r => setTimeout(r, Math.max(300, 1400 - (Date.now() - t0)))); lb.classList.remove("busy"); lb.classList.add("ok");
     } catch { lb.classList.remove("busy"); toast("Não foi possível verificar. Tente de novo."); }
   };
 }
