@@ -7,7 +7,7 @@ import crypto from "node:crypto";
 import { migrate } from "./db.js";
 import { loadUser } from "./auth.js";
 import { routes } from "./routes.js";
-import "./modules.js"; // Checklist, Universidade, arquivos
+import { initCourseReminders } from "./modules.js"; // Checklist, Universidade, arquivos
 import { initAval } from "./aval.js"; // Avaliações por link com evidência
 import { initGestao } from "./gestao.js"; // Manual de Gestão: nota mensal, níveis, painel
 import { initLib } from "./lib.js"; // Universidade › Biblioteca (pastas iguais ao computador)
@@ -101,6 +101,7 @@ initIa();
 initWhatsapp();
 initAlerts();
 initRecur();
+initCourseReminders();
 seedIfEmpty();
 startMailer();
 resumeMedia();

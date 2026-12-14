@@ -450,6 +450,34 @@ const IA_VIEWS = {
     el.querySelectorAll("[data-cv]").forEach(tr => tr.onclick = async () => { const c = list.find(x => x.id === +tr.dataset.cv); const ms = await api(`/wa/conversations/${c.id}`);
       openModal(`${esc(c.unit_name || "")} · ${esc(c.contact_name || c.phone)}`, `<div class="chat" style="max-height:62vh">${ms.map(m => `<div class="msg ${m.dir === "out" ? "me" : ""}">${m.kind === "audio" ? `<span class="pill n">áudio transcrito</span> ` : ""}${esc(m.text || "").replace(/\n/g, "<br>")}${m.sources?.length ? `<small>Fontes: ${m.sources.map(s => esc(s.title + (s.ref ? " · " + s.ref : ""))).join("; ")}</small>` : ""}<small>${dt(m.created_at)}</small></div>`).join("")}</div>${c.rating_note ? `<p class="small"><b>O que faltou:</b> ${esc(c.rating_note)}</p>` : ""}`); });
   },
+  ins: async (el) => {
+    const days = state.insDays || 30; const d = await api(`/wa/insights?days=${days}`);
+    const pctTone = v => v == null ? "n" : v >= 80 ? "ok" : v >= 60 ? "mid" : v >= 40 ? "warn" : "bad";
+    const maxT = Math.max(1, ...d.themes.map(t => t.asked)), maxW = Math.max(1, ...d.weeks.map(w => w.n)), maxU = Math.max(1, ...d.by_unit.map(u => u.asked));
+    el.innerHTML = `<div class="row" style="justify-content:space-between;margin-bottom:12px;flex-wrap:wrap;gap:8px"><p class="small muted" style="margin:0">O que a rede pergunta, o que a assistente resolve sozinha e onde faltam materiais.</p>
+      <div class="seg">${[7, 30, 90].map(n => `<button class="btn s ${n === days ? "p" : ""}" data-days="${n}">${n} dias</button>`).join(" ")}</div></div>
+      <div class="ins-kpis">
+        <div class="card ins-k ins-main"><span class="l">Resolvidas pela assistente</span><div class="ins-big">${d.auto_pct == null ? "—" : d.auto_pct + "%"}</div><span class="small">${d.ia_answers} respondidas sozinha · ${d.escalated} encaminhadas</span></div>
+        <div class="card ins-k"><span class="l">Perguntas recebidas</span><b>${d.questions}</b><span class="small muted">nos grupos e no privado</span></div>
+        <div class="card ins-k"><span class="l">Aguardando a equipe</span><b class="${d.open ? "t-bad" : ""}">${d.open}</b><span class="small muted">dúvidas abertas</span></div>
+        <div class="card ins-k"><span class="l">Tempo médio da equipe</span><b>${d.avg_team_hours == null ? "—" : nf(d.avg_team_hours) + " h"}</b><span class="small muted">para responder o que ela encaminhou</span></div>
+        <div class="card ins-k"><span class="l">Avaliação positiva</span><b class="t-${pctTone(d.rating_pct)}">${d.rating_pct == null ? "—" : d.rating_pct + "%"}</b><span class="small muted">${d.rated} avaliações</span></div>
+      </div>
+      <div class="grid g2" style="margin-top:12px">
+        <div class="card"><h3>Assuntos mais perguntados</h3>${d.themes.length ? d.themes.map(t => `<div class="ins-row"><span class="ins-n">${esc(t.theme)}</span><div class="ins-bar"><i style="width:${t.asked / maxT * 100}%"></i>${t.escalated ? `<i class="esc" style="width:${Math.min(t.asked, t.escalated) / maxT * 100}%"></i>` : ""}</div><span class="ins-v">${t.asked}${t.escalated ? ` <small class="t-bad">· ${t.escalated} encaminhadas</small>` : ""}</span></div>`).join("") : '<div class="empty small">Sem perguntas no período.</div>'}
+          <p class="small muted" style="margin:8px 0 0"><span class="ins-dot"></span> perguntas · <span class="ins-dot esc"></span> parte que ela não soube e encaminhou</p></div>
+        <div class="card ins-gap"><h3>⚠️ Onde faltam materiais</h3>${d.gaps.length ? `<p class="small muted" style="margin-top:-4px">Assuntos em que a assistente precisou chamar a equipe. Subir manuais ou vídeos sobre eles na Biblioteca ou na Central de Conhecimento diminui essas dúvidas.</p>` + d.gaps.map(t => `<div class="ins-gr"><b>${esc(t.theme)}</b><span class="pill ${t.gap >= 50 ? "bad" : "warn"}">${t.escalated} encaminhada${t.escalated === 1 ? "" : "s"}</span></div>`).join("") : '<div class="empty small">Nenhuma lacuna no período: ela respondeu tudo.</div>'}
+          <button class="btn s" id="insKb" style="margin-top:10px">Abrir Central de Conhecimento</button></div>
+      </div>
+      <div class="grid g2" style="margin-top:12px">
+        <div class="card"><h3>Perguntas por semana</h3>${d.weeks.length ? `<div class="ins-wk">${d.weeks.map(w => `<div class="ins-wb" title="${w.n} perguntas"><span>${w.n}</span><i style="height:${Math.max(4, w.n / maxW * 100)}%"></i><small>${new Date(w.d + "T12:00").toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" })}</small></div>`).join("")}</div>` : '<div class="empty small">Sem dados ainda.</div>'}</div>
+        <div class="card"><h3>Uso por unidade</h3>${d.by_unit.length ? d.by_unit.map(u => `<div class="ins-row"><span class="ins-n">${esc(u.unit_name)}</span><div class="ins-bar"><i style="width:${u.asked / maxU * 100}%"></i></div><span class="ins-v">${u.asked}${u.escalated ? ` <small class="muted">· ${u.escalated} enc.</small>` : ""}</span></div>`).join("") : '<div class="empty small">Sem dados ainda.</div>'}</div>
+      </div>
+      <div class="card" style="margin-top:12px"><h3>O que ela não soube responder <span class="sub">últimas encaminhadas</span></h3>${d.unanswered.length ? `<div class="tw"><table class="fit"><tr><th>Pergunta</th><th>Unidade</th><th>Assunto</th><th>Quando</th><th>Situação</th></tr>${d.unanswered.map(e => `<tr><td>${esc(e.question.slice(0, 160))}</td><td class="small">${esc(e.unit_name || "—")}</td><td class="small">${e.themes.length ? e.themes.map(esc).join(", ") : "—"}</td><td class="small num">${dt(e.created_at)}</td><td>${e.answered ? `<span class="pill ok">respondida${e.answered_by_name ? " · " + esc(e.answered_by_name.split(" ")[0]) : ""}</span>` : '<span class="pill warn">aguardando</span>'}</td></tr>`).join("")}</table></div><p class="small muted">Responda na aba <b>Fila de dúvidas</b> e use <b>Ensinar à assistente</b>: na próxima vez ela já sabe.</p>` : '<div class="empty small">Nada encaminhado no período.</div>'}</div>
+      ${d.top_sources?.length ? `<div class="card" style="margin-top:12px"><h3>Materiais mais usados nas respostas</h3>${d.top_sources.map(t => `<div class="ins-row"><span class="ins-n" style="flex:1">${esc(t.title)}</span><span class="ins-v">${t.n}</span></div>`).join("")}</div>` : ""}`;
+    el.querySelectorAll("[data-days]").forEach(b => b.onclick = () => { state.insDays = +b.dataset.days; loadView(); });
+    el.querySelector("#insKb").onclick = () => { state.iaTab = "cfg"; go("kb"); };
+  },
   stats: async (el, head) => {
     const s = head.s || {};
     el.innerHTML = `<div class="grid g2"><div class="card"><h3>Uso por unidade <span class="sub">30 dias</span></h3>${s.by_unit?.length ? s.by_unit.map(u => `<div class="pl"><div class="pl-h"><b>${esc(u.unit_name || "—")}</b><span class="pl-v n">${u.n}</span></div><div class="bar"><i class="mid" style="width:${Math.round(u.n / s.by_unit[0].n * 100)}%"></i></div></div>`).join("") : '<div class="empty small">Sem conversas ainda.</div>'}</div>
@@ -534,10 +562,10 @@ views.kb = async () => {
       openModal(esc(d.title), `<p class="small muted">${ch.length} trechos lidos. É isso que a assistente consegue consultar.</p><div class="kbr" style="max-height:60vh;overflow:auto">${ch.map(c => `<div class="kbi"><div class="small muted">${c.ord + 1}${c.ref ? " · " + esc(c.ref) : ""}</div><div class="kbs" style="white-space:pre-wrap">${esc(c.text)}</div></div>`).join("")}</div>`); }); });
   if (st.lendo) setTimeout(() => { if (state.view === "kb") loadView(); }, 4000);
 };
-const IA_TABS = [["cfg", "Configuração"], ["groups", "Grupos"], ["queue", "Fila de dúvidas"], ["conv", "Conversas"], ["stats", "Indicadores"], ["cost", "Custos da IA"], ["test", "Testar"]];
+const IA_TABS = [["ins", "📊 Painel"], ["cfg", "Configuração"], ["groups", "Grupos"], ["queue", "Fila de dúvidas"], ["conv", "Conversas"], ["stats", "Indicadores"], ["cost", "Custos da IA"], ["test", "Testar"]];
 async function iaHead() {
   const [st, s] = await Promise.all([api("/wa/status").catch(() => ({ state: "erro" })), api("/wa/stats").catch(() => ({}))]);
-  const on = st.state === "open"; const tab = state.iaTab || "cfg";
+  const on = st.state === "open"; const tab = state.iaTab || "ins";
   const label = on ? "Conectado" : !st.configured ? "Falta configurar" : st.state === "none" ? "Não conectado" : st.state === "connecting" ? "Aguardando QR Code" : st.state.startsWith("error") ? "Sem resposta" : "Desconectado";
   return { st, s, html: `<div class="hd"><div><div class="eyebrow">WhatsApp dos franqueados</div><h2>Assistente IA</h2><p>Responde as dúvidas dos franqueados com base na Central de Conhecimento. Quando não souber, ou o assunto exigir uma pessoa, avisa os responsáveis.</p></div>
     <div class="act">${st.configured ? (on ? `<button class="btn" id="waOff">Desconectar</button>` : `<button class="btn p" id="waOn">${IC.wa} Conectar WhatsApp</button>`) : ""}</div></div>
@@ -562,7 +590,7 @@ function bindIaHead(st) {
   });
 }
 views.ia = async () => {
-  const head = await iaHead(); const tab = state.iaTab || "cfg";
+  const head = await iaHead(); const tab = state.iaTab || "ins";
   if (tab !== "cfg") { $("#view").innerHTML = head.html; bindIaHead(head.st); return IA_VIEWS[tab]($("#iaBody"), head); }
   const g = await api("/ia"); const T = g.topics;
   $("#view").innerHTML = head.html; bindIaHead(head.st);

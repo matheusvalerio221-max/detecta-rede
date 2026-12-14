@@ -574,3 +574,18 @@ td{overflow-wrap:break-word}
 .gm-ring::before{content:"";grid-area:1/1;width:42px;height:42px;border-radius:50%;background:#fff}.gm-ring .gn{grid-area:1/1;position:relative;font:800 15px var(--disp)!important}
 .gm-ring.ok{--c:#00A651}.gm-ring.mid{--c:#3b82f6}.gm-ring.warn{--c:#f59e0b}.gm-ring.bad{--c:#e5484d}.gm-ring.n{--c:#cbd2dc}
 .gm-leg{display:flex;flex-direction:column;gap:4px;margin-top:10px}
+
+/* painel da assistente */
+.ins-kpis{display:grid;grid-template-columns:1.4fr repeat(4,1fr);gap:12px}@media(max-width:900px){.ins-kpis{grid-template-columns:1fr 1fr}.ins-main{grid-column:1/-1}}
+.ins-k{display:flex;flex-direction:column;gap:4px;padding:16px}.ins-k .l{font-size:12px;color:var(--ink-3);text-transform:uppercase;letter-spacing:.05em}.ins-k b{font:800 28px/1.1 var(--disp)}
+.ins-main{background:linear-gradient(135deg,#0b7a43,#00A651);color:#fff;border:0}.ins-main .l{color:#d8f5e5}.ins-big{font:800 44px/1 var(--disp)}
+.t-bad{color:#c2272d}.t-ok{color:#0a7a3e}.t-mid{color:#2b6cb0}.t-warn{color:#b45309}
+.ins-row{display:flex;align-items:center;gap:10px;margin:7px 0}.ins-n{width:42%;font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ins-bar{flex:1;height:10px;background:#eef0f4;border-radius:6px;position:relative;overflow:hidden}.ins-bar i{position:absolute;left:0;top:0;bottom:0;background:#2b6cb0;border-radius:6px}.ins-bar i.esc{background:#e5484d}
+.ins-v{min-width:46px;text-align:right;font-weight:700;font-size:13px;white-space:nowrap}
+.ins-dot{display:inline-block;width:10px;height:10px;border-radius:3px;background:#2b6cb0;vertical-align:middle}.ins-dot.esc{background:#e5484d}
+.ins-gap{background:#fff8f0;border-color:#f7d9b5}.ins-gr{display:flex;justify-content:space-between;align-items:center;padding:7px 0;border-bottom:1px dashed #f0d4b0}
+.ins-wk{display:flex;align-items:flex-end;gap:8px;height:150px;padding-top:10px}.ins-wb{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%;gap:3px}
+.ins-wb i{width:100%;max-width:36px;background:linear-gradient(#3b82f6,#1B1F66);border-radius:6px 6px 0 0}.ins-wb span{font-size:11px;font-weight:700}.ins-wb small{font-size:10px;color:var(--ink-3)}
+
+.li.lk{opacity:.55}.li.lk i{color:var(--ink-3)}

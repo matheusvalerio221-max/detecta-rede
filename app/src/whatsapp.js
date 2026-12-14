@@ -559,6 +559,41 @@ route("POST", "/wa/queue/:id/faq", (ctx) => { // incluir / tirar do FAQ (o que a
     run("update wa_escalations set question=?, answer=? where id=?", q, a, e.id); const x = get("select faq_doc_id from wa_escalations where id=?", e.id); if (x.faq_doc_id) writeFaq(x.faq_doc_id, q, a); }
   return { ok: true };
 });
+/* ---------- painel da assistente: o que perguntam, o que ela não sabe, onde faltam materiais ---------- */
+const THEMES = [["Baratas", /barat/i], ["Formigas", /formig/i], ["Roedores (ratos)", /rato|roedor|camundong|ratazan/i], ["Cupins", /cupi/i], ["Moscas", /mosca/i], ["Mosquitos e pernilongos", /mosquit|pernilong|dengue|aedes|borrachud/i],
+  ["Escorpiões", /escorpi/i], ["Aranhas", /aranha/i], ["Pombos e aves", /pombo|ave[s ]|pássar|passar/i], ["Percevejos", /percevej/i], ["Traças e pragas de grãos", /traça|traca|caruncho|gorgulho|lasioderma|tribolium/i],
+  ["Carrapatos e pulgas", /carrapat|pulga/i], ["Morcegos", /morceg/i], ["Produtos e dosagem", /produto|inseticida|raticida|dosag|dilui|concentra|princ[ií]pio ativo|fispq|bula/i],
+  ["Equipamentos e EPI", /equipament|pulverizador|nebuliz|termonebul|epi\b|m[aá]scara|luva|macac[aã]o/i], ["SmartCip (sistema)", /smartcip|sistema|certificad|relat[oó]rio|ordem de servi|\bos\b|agendament/i],
+  ["Vendas e preço", /pre[cç]o|or[cç]amento|proposta|cobrar|valor|venda|cliente novo/i], ["Documentos e licenças", /licen[cç]a|alvar[aá]|vigil[aâ]ncia|crq|crbio|respons[aá]vel t[eé]cnico|art\b|anvisa/i],
+  ["Caixa d'água", /caixa d|reservat/i], ["Marketing e Google", /google|an[uú]ncio|instagram|marketing|site\b/i]];
+const themeOf = (t) => THEMES.filter(([, re]) => re.test(t || "")).map(([n]) => n);
+route("GET", "/wa/insights", (ctx) => {
+  onlyHQ(ctx); const days = Math.max(7, Math.min(180, +ctx.query.days || 30)), since = `datetime('now','-${days} days')`;
+  const ins = all(`select m.text, m.created_at, c.unit_id, c.contact_name from wa_messages m join wa_conversations c on c.id=m.conv_id where m.dir='in' and m.created_at>${since} and length(coalesce(m.text,''))>8`);
+  const outs = get(`select count(*) n, sum(case when sources is not null and sources<>'[]' then 1 else 0 end) withsrc from wa_messages where dir='out' and kind='text' and created_at>${since}`);
+  const escs = all(`select e.id, e.question, e.reason, e.status, e.topic, e.created_at, e.answered_at, e.answer, e.unit_id, un.name unit_name, coalesce(u.name, e.answered_name) answered_by_name
+    from wa_escalations e left join units un on un.id=e.unit_id left join users u on u.id=e.answered_by where e.created_at>${since} order by e.created_at desc`);
+  const conv = get(`select count(*) n, sum(case when rating is not null then 1 else 0 end) rated, sum(case when rating=1 then 1 else 0 end) yes from wa_conversations where started_at>${since}`);
+  const answered = escs.filter(e => e.answered_at);
+  const avgH = answered.length ? answered.reduce((a, e) => a + (Date.parse(e.answered_at.replace(" ", "T") + "Z") - Date.parse(e.created_at.replace(" ", "T") + "Z")), 0) / answered.length / 36e5 : null;
+  const iaAnswers = outs?.withsrc || 0, total = iaAnswers + escs.length;
+  // temas: quantas perguntas e quantas a assistente não soube (encaminhou)
+  const tm = {}; for (const m of ins) for (const t of themeOf(m.text)) (tm[t] ||= { theme: t, asked: 0, escalated: 0 }).asked++;
+  for (const e of escs) for (const t of themeOf(e.question)) (tm[t] ||= { theme: t, asked: 0, escalated: 0 }).escalated++;
+  const themes = Object.values(tm).map(t => ({ ...t, gap: t.asked ? Math.min(100, Math.round(t.escalated / Math.max(t.asked, t.escalated) * 100)) : 100 })).sort((a, b) => b.asked - a.asked);
+  const units = {}; for (const m of ins) { const k = m.unit_id || 0; (units[k] ||= { unit_id: k, asked: 0, escalated: 0 }).asked++; } for (const e of escs) { const k = e.unit_id || 0; (units[k] ||= { unit_id: k, asked: 0, escalated: 0 }).escalated++; }
+  const unames = Object.fromEntries(all("select id, name from units").map(u => [u.id, u.name]));
+  const weeks = all(`select strftime('%Y-%W', m.created_at) wk, min(date(m.created_at)) d, count(*) n from wa_messages m where m.dir='in' and m.created_at>datetime('now','-56 days') group by wk order by wk`);
+  return {
+    days, questions: ins.length, ia_answers: iaAnswers, escalated: escs.length, auto_pct: total ? Math.round(iaAnswers / total * 100) : null,
+    open: escs.filter(e => e.status === "aberta").length, avg_team_hours: avgH == null ? null : Math.round(avgH * 10) / 10,
+    rating_pct: conv?.rated ? Math.round(conv.yes / conv.rated * 100) : null, rated: conv?.rated || 0,
+    themes: themes.slice(0, 14), gaps: themes.filter(t => t.escalated > 0).sort((a, b) => b.escalated - a.escalated || b.gap - a.gap).slice(0, 8),
+    unanswered: escs.slice(0, 25).map(e => ({ id: e.id, question: e.question, unit_name: e.unit_name, reason: e.reason, status: e.status, created_at: e.created_at, answered: !!e.answered_at, answered_by_name: e.answered_by_name, themes: themeOf(e.question) })),
+    by_unit: Object.values(units).map(u => ({ ...u, unit_name: unames[u.unit_id] || "Sem unidade" })).sort((a, b) => b.asked - a.asked),
+    weeks, top_sources: all(`select json_extract(s.value,'$.title') title, count(*) n from wa_messages m, json_each(m.sources) s where m.sources is not null and m.created_at>${since} group by title order by n desc limit 8`),
+  };
+});
 route("GET", "/wa/stats", (ctx) => {
   onlyHQ(ctx); const since = "datetime('now','-30 days')";
   const g = (sql) => get(sql).n || 0;

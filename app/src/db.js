@@ -99,6 +99,7 @@ export function migrate() {
   if (!un.includes("contacts")) db.exec("alter table units add column contacts TEXT NOT NULL DEFAULT '[]'");
   const cu = all("pragma table_info(courses)").map(c => c.name);
   if (!cu.includes("unit_ids")) db.exec("alter table courses add column unit_ids TEXT NOT NULL DEFAULT '[]'");
+  if (!cu.includes("sequential")) db.exec("alter table courses add column sequential INTEGER NOT NULL DEFAULT 0"); // trilha: aulas liberadas em ordem
   const ccols = all("pragma table_info(ticket_categories)").map(c => c.name);
   if (!ccols.includes("sla_unit_hours")) db.exec("alter table ticket_categories add column sla_unit_hours INTEGER NOT NULL DEFAULT 24"); // prazo do franqueado responder
   if (!ccols.includes("active")) db.exec("alter table ticket_categories add column active INTEGER NOT NULL DEFAULT 1");

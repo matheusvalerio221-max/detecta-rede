@@ -185,8 +185,11 @@ document.addEventListener("click", (e) => { const b = e.target.closest("[data-fs
 /* --- assistir curso --- */
 async function courseModal(id) {
   const c = await api(`/courses/${id}`); let cur = state.lesson?.[id] ?? (c.lessons.find(l => !l.done)?.id ?? c.lessons[0]?.id);
+  const locked = (l) => { if (!c.sequential) return false; const i = c.lessons.indexOf(l); return c.lessons.slice(0, i).some(x => !x.done); };
+  const lockAll = () => bg.querySelectorAll("[data-l]").forEach(b => { const l = c.lessons.find(x => x.id === +b.dataset.l); b.classList.toggle("lk", locked(l)); b.querySelector("i").textContent = l.done ? "feita" : locked(l) ? "🔒" : ""; });
   const render = () => {
     const l = c.lessons.find(x => x.id === cur);
+    if (l && locked(l)) { const prev = c.lessons.find(x => !x.done); bg.querySelector("#lesson").innerHTML = `<div class="empty">🔒 Esta aula é liberada em sequência.<br>Conclua antes: <b>${esc(prev.title)}</b><br><button class="btn p s" style="margin-top:10px" id="goPrev">Ir para essa aula</button></div>`; bg.querySelector("#goPrev").onclick = () => { cur = prev.id; render(); }; bg.querySelectorAll("[data-l]").forEach(b => b.classList.toggle("on", +b.dataset.l === cur)); return; }
     const content = !l ? '<div class="empty">Este curso ainda não tem aulas.</div>' : protectedContent(l, c);
     bg.querySelector("#lesson").innerHTML = l ? `<h3 style="margin-bottom:8px">${esc(l.title)} <span class="sub">${LK[l.kind]}${l.duration_min ? ` · ${l.duration_min} min` : ""}</span></h3>${content}
       <div class="row" style="margin-top:12px"><button class="btn ${l.done ? "" : "p"}" id="lessonDone">${l.done ? `${IC.check} Concluída (desfazer)` : "Marcar aula como concluída"}</button>${c.lessons[c.lessons.findIndex(x => x.id === l.id) + 1] ? '<button class="btn" id="lessonNext">Próxima aula →</button>' : ""}</div>` : content;
@@ -196,17 +199,39 @@ async function courseModal(id) {
     if (l && l.file_id && ["na_fila", "processando", null].includes(l.file_status) && /^(video|image)\/|pdf/.test(l.file_mime || "")) bg._poll = setTimeout(async () => {
       if (!document.body.contains(bg)) return; const st = await api(`/lm-status/${l.file_id}`).catch(() => null);
       if (st && st.proc_status !== l.file_status) { l.file_status = st.proc_status; l.file_pages = st.pages; l.file_error = st.error; } if (document.body.contains(bg) && cur === l.id) render(); }, 8000);
-    const d = bg.querySelector("#lessonDone"); if (d) d.onclick = async () => { const upd = await api(`/courses/${c.id}/lessons/${l.id}/done`, { method: "POST", body: { undo: l.done } }); Object.assign(c, upd); bg.querySelector("#progress").innerHTML = progressHtml(); bg.querySelectorAll("[data-l]").forEach(b => b.querySelector("i").textContent = c.lessons.find(x => x.id === +b.dataset.l).done ? "feita" : ""); const ni = c.lessons.findIndex(x => x.id === l.id) + 1; if (!l.done && c.lessons[ni]) cur = c.lessons[ni].id; render(); if (upd.progress.completed) toast("Curso concluído!"); };
+    const d = bg.querySelector("#lessonDone"); if (d) d.onclick = async () => { const upd = await api(`/courses/${c.id}/lessons/${l.id}/done`, { method: "POST", body: { undo: l.done } }); Object.assign(c, upd); bg.querySelector("#progress").innerHTML = progressHtml(); lockAll(); const cb = bg.querySelector("#certBtn"); if (cb) cb.onclick = () => certificate(c); const ni = c.lessons.findIndex(x => x.id === l.id) + 1; if (!l.done && c.lessons[ni]) cur = c.lessons[ni].id; render(); if (upd.progress.completed) toast("Curso concluído!"); };
     const nx = bg.querySelector("#lessonNext"); if (nx) nx.onclick = () => { cur = c.lessons[c.lessons.findIndex(x => x.id === l.id) + 1].id; render(); };
     const qz = bg.querySelector("#quizBtn"); if (qz) qz.onclick = () => quizModal(c, () => { bg.remove(); courseModal(id); });
+    const cb = bg.querySelector("#certBtn"); if (cb) cb.onclick = () => certificate(c);
   };
-  const progressHtml = () => `<div class="bar" style="margin:6px 0"><i class="${c.progress.completed ? "ok" : ""}" style="width:${c.progress.pct}%"></i></div><div class="small muted">${c.progress.done}/${c.progress.total} aulas${c.progress.quiz_required ? ` · prova: ${c.best?.passed ? `aprovado (${c.best.score}%)` : c.best?.attempts ? `reprovado (${c.best.score}%), tente de novo` : "pendente"}` : ""}${c.progress.completed ? ' · <span class="pill ok">concluído</span>' : ""}</div>
+  const progressHtml = () => `<div class="bar" style="margin:6px 0"><i class="${c.progress.completed ? "ok" : ""}" style="width:${c.progress.pct}%"></i></div><div class="small muted">${c.progress.done}/${c.progress.total} aulas${c.progress.quiz_required ? ` · prova: ${c.best?.passed ? `aprovado (${c.best.score}%)` : c.best?.attempts ? `reprovado (${c.best.score}%), tente de novo` : "pendente"}` : ""}${c.progress.completed ? ' · <span class="pill ok">concluído</span>' : ""}${c.sequential ? ' · <span class="muted">aulas em sequência</span>' : ""}</div>
+    ${c.progress.completed ? `<button class="btn p s" id="certBtn" style="margin:6px 6px 0 0">🎓 Ver certificado</button>` : ""}
     ${c.progress.quiz_required ? `<button class="btn ${c.progress.done === c.progress.total && !c.best?.passed ? "p" : ""} s" id="quizBtn" ${c.progress.done < c.progress.total ? "disabled title='Conclua as aulas antes'" : ""}>${c.best?.passed ? "Refazer prova" : "Fazer prova"} (${c.questions.length} questões, mínimo ${c.pass_score}%)</button>` : ""}`;
   const bg = openModal(`${esc(c.title)} <span class="sub">${IC.folder} ${esc(c.category || "Geral")}${c.mandatory ? " · obrigatório" : ""}</span>`,
     `${c.description ? `<p class="small muted">${esc(c.description)}</p>` : ""}<div id="progress">${progressHtml()}</div>
-     <div class="uni"><div class="llist">${c.lessons.map((l, i) => `<button class="li" data-l="${l.id}"><span class="n">${i + 1}</span><span>${esc(l.title)}<small>${LK[l.kind]}${l.duration_min ? ` · ${l.duration_min} min` : ""}</small></span><i>${l.done ? "feita" : ""}</i></button>`).join("")}</div><div id="lesson" class="card"></div></div>`);
+     <div class="uni"><div class="llist">${c.lessons.map((l, i) => `<button class="li" data-l="${l.id}"><span class="n">${i + 1}</span><span>${esc(l.title)}<small>${LK[l.kind]}${l.duration_min ? ` · ${l.duration_min} min` : ""}</small></span><i></i></button>`).join("")}</div><div id="lesson" class="card"></div></div>`);
+  lockAll();
   bg.querySelectorAll("[data-l]").forEach(b => b.onclick = () => { cur = +b.dataset.l; (state.lesson ||= {})[id] = cur; render(); });
   render();
+}
+function certificate(c) {
+  const p = c.progress; const d = p.completed_at ? new Date(p.completed_at.replace(" ", "T") + "Z") : new Date();
+  const h = c.workload_min ? (c.workload_min >= 60 ? `${Math.floor(c.workload_min / 60)}h${c.workload_min % 60 ? String(c.workload_min % 60).padStart(2, "0") : ""}` : `${c.workload_min} min`) : null;
+  const w = window.open("", "_blank"); if (!w) return toast("Libere as janelas pop-up para ver o certificado.");
+  w.document.write(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Certificado — ${esc(c.title)}</title><style>
+    @page{size:A4 landscape;margin:0}*{box-sizing:border-box}body{margin:0;font-family:Inter,Segoe UI,Arial,sans-serif;background:#eef0f4;color:#1B1F66}
+    .pg{width:297mm;height:210mm;margin:0 auto;background:#fff;padding:14mm;position:relative}
+    .fr{height:100%;border:3px solid #1B1F66;outline:1px solid #00A651;outline-offset:-9px;border-radius:6px;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:16mm 22mm}
+    .lg{height:70px;margin-bottom:6mm}.k{letter-spacing:.35em;font-size:13px;color:#00A651;font-weight:700}h1{font-size:44px;margin:4mm 0 8mm;letter-spacing:.04em}
+    .nm{font-size:34px;font-weight:800;border-bottom:2px solid #00A651;padding:0 12mm 3mm;margin:3mm 0 6mm}.tx{font-size:17px;line-height:1.6;max-width:200mm;color:#333}
+    .ft{display:flex;justify-content:space-between;width:100%;margin-top:14mm;font-size:13px;color:#555}.ft b{display:block;color:#1B1F66;font-size:15px}
+    .bt{position:fixed;top:12px;right:12px;padding:10px 16px;border:0;border-radius:8px;background:#00A651;color:#fff;font:600 14px sans-serif;cursor:pointer}
+    @media print{body{background:#fff}.bt{display:none}.pg{margin:0}}</style></head><body><button class="bt" onclick="print()">Imprimir / salvar PDF</button><div class="pg"><div class="fr">
+    <img class="lg" src="${location.origin}/logo-detecta.png" onerror="this.remove()"><div class="k">UNIVERSIDADE DETECTA</div><h1>CERTIFICADO</h1>
+    <div class="tx">Certificamos que</div><div class="nm">${esc(p.user_name || state.me?.name || "")}</div>
+    <div class="tx">concluiu o curso <b>${esc(c.title)}</b>${c.category ? ` (${esc(c.category)})` : ""}${h ? `, com carga horária de <b>${h}</b>` : ""}${c.best?.passed ? `, com aproveitamento de <b>${c.best.score}%</b> na avaliação` : ""}.</div>
+    <div class="ft"><div><b>${d.toLocaleDateString("pt-BR", { day: "2-digit", month: "long", year: "numeric" })}</b>Data de conclusão</div><div><b>Detecta Rede de Franquias</b>Franqueadora</div><div><b>${esc(p.cert_code || "")}</b>Código de verificação</div></div>
+    </div></div></body></html>`); w.document.close();
 }
 function quizModal(c, after) {
   const bg = modal(`Prova — ${esc(c.title)}`, `<p class="small muted">${c.questions.length} questões · aprovação com ${c.pass_score}% de acertos.</p><div class="fg">${c.questions.map((q, i) => `<div class="card" style="padding:12px"><b>${i + 1}. ${esc(q.text)}</b><div class="fg" style="margin-top:6px;gap:4px">${q.options.map((o, j) => `<label class="small"><input type="radio" name="q${q.id}" value="${j}" required> ${esc(o)}</label>`).join("")}</div></div>`).join("")}</div>`,
@@ -237,8 +262,8 @@ async function courseEditor(id, folders = []) {
     <div><label class="f">Descrição</label><textarea class="in" name="description" rows="2">${esc(c.description || "")}</textarea></div>
     <div class="grid g2"><div><label class="f">Público</label><select class="in" name="audience">${Object.entries(AUD).map(([k, n]) => `<option value="${k}" ${c.audience === k ? "selected" : ""}>${n}</option>`).join("")}</select></div><div><label class="f">Nota mínima na prova (%)</label><input class="in num" name="pass_score" type="number" min="0" max="100" value="${c.pass_score}"></div></div>
     <div id="unitPick" style="${c.audience === "units" ? "" : "display:none"}"><label class="f">Unidades que recebem este curso</label><div class="row" style="gap:6px 14px">${units.filter(u => !u.is_hq).map(u => `<label class="small" style="white-space:nowrap"><input type="checkbox" name="unit_ids" value="${u.id}" ${(c.unit_ids || []).includes(u.id) ? "checked" : ""}> ${esc(u.name)}</label>`).join("")}</div></div>
-    <div class="row"><label class="small"><input type="checkbox" name="mandatory" ${c.mandatory ? "checked" : ""}> Curso obrigatório</label>${id ? `<label class="small"><input type="checkbox" name="active" ${c.active ? "checked" : ""}> Curso ativo (visível)</label>` : ""}</div>
-    <h3 style="margin-top:6px">Aulas</h3><div class="tw"><table id="lessons"><tr><th>Título</th><th>Tipo</th><th>Conteúdo</th><th>Duração</th><th></th></tr>${lessons.map(lrow).join("")}</table></div><div class="row"><button type="button" class="btn s" id="addLesson">+ Adicionar aula</button><label class="btn s p">${IC.upl} Enviar vários arquivos<input type="file" id="multiVideo" multiple accept=".pdf,image/*,video/mp4,video/webm,video/quicktime,audio/mpeg" style="display:none"></label><span class="small muted">Selecione 1 ou vários (vídeos, PDFs, imagens): cada arquivo vira uma aula, na ordem dos nomes. Até 2 GB por arquivo; aguarde 100% antes de salvar. O sistema grava o logo Detecta em cada vídeo e página (leva alguns minutos) e o franqueado só assiste na plataforma, sem baixar. PowerPoint/Word: salve como PDF antes.</span></div><div id="multiStatus" class="small muted"></div>
+    <div class="row"><label class="small"><input type="checkbox" name="mandatory" ${c.mandatory ? "checked" : ""}> Curso obrigatório <span class="muted">(lembrete por e-mail toda segunda até concluir)</span></label><label class="small"><input type="checkbox" name="sequential" ${c.sequential ? "checked" : ""}> Aulas em sequência <span class="muted">(só libera a próxima depois de concluir a anterior)</span></label>${id ? `<label class="small"><input type="checkbox" name="active" ${c.active ? "checked" : ""}> Curso ativo (visível)</label>` : ""}</div>
+    <h3 style="margin-top:6px">Aulas</h3><div class="tw"><table id="lessons"><tr><th>Título</th><th>Tipo</th><th>Conteúdo</th><th>Duração</th><th></th></tr>${lessons.map(lrow).join("")}</table></div><div class="row"><button type="button" class="btn s" id="addLesson">+ Adicionar aula</button><button type="button" class="btn s" id="addFromLib">📚 Adicionar da Biblioteca</button><label class="btn s p">${IC.upl} Enviar vários arquivos<input type="file" id="multiVideo" multiple accept=".pdf,image/*,video/mp4,video/webm,video/quicktime,audio/mpeg" style="display:none"></label><span class="small muted">Selecione 1 ou vários (vídeos, PDFs, imagens): cada arquivo vira uma aula, na ordem dos nomes. Até 2 GB por arquivo; aguarde 100% antes de salvar. O sistema grava o logo Detecta em cada vídeo e página (leva alguns minutos) e o franqueado só assiste na plataforma, sem baixar. PowerPoint/Word: salve como PDF antes.</span></div><div id="multiStatus" class="small muted"></div>
     <h3 style="margin-top:6px">Prova (opcional)</h3><div id="questions" class="fg">${questions.map(qrow).join("")}</div><div><button type="button" class="btn s" id="addQ">+ Adicionar questão</button></div></div>`,
     async (o, f) => {
       const ls = [...f.querySelectorAll("#lessons tr[data-i]")].map(tr => { const g = n => tr.querySelector(`[name=${n}]`); return { id: lessons[+tr.dataset.i]?.id, title: g("title").value, kind: g("kind").value, content: g("content")?.value || "", file_id: g("file_id")?.value || null, duration_min: g("duration_min").value || null }; });
@@ -246,12 +271,12 @@ async function courseEditor(id, folders = []) {
       if (ls.some(l => l.kind === "video" && !l.content && !l.file_id)) throw (toast("Aula de vídeo sem link nem arquivo."), new Error("x"));
       if (ls.some(l => l.kind === "pdf" && !l.file_id)) throw (toast("Aula de arquivo sem arquivo enviado."), new Error("x"));
       const unit_ids = [...f.querySelectorAll("[name=unit_ids]:checked")].map(i => +i.value);
-      await api(id ? `/courses/${id}` : "/courses", { method: id ? "PUT" : "POST", body: { title: o.ctitle, category: o.category, description: o.description, audience: o.audience, unit_ids, pass_score: +o.pass_score, mandatory: !!o.mandatory, active: id ? !!o.active : true, lessons: ls, questions: qs } });
+      await api(id ? `/courses/${id}` : "/courses", { method: id ? "PUT" : "POST", body: { title: o.ctitle, category: o.category, description: o.description, audience: o.audience, unit_ids, pass_score: +o.pass_score, mandatory: !!o.mandatory, sequential: !!o.sequential, active: id ? !!o.active : true, lessons: ls, questions: qs } });
       toast(id ? "Curso atualizado" : "Curso criado"); state.uniTab = "manage"; loadView();
     });
   bg.querySelector(".modal").style.maxWidth = "960px";
   if (id && can("university", 3)) { const del = document.createElement("button"); del.type = "button"; del.className = "btn"; del.style.color = "var(--bad)"; del.style.marginRight = "auto"; del.textContent = "Excluir curso";
-    del.onclick = async () => { if (!confirm(`Excluir o curso "${c.title}"? Apaga aulas, vídeos enviados, prova e o progresso dos alunos. Não pode ser desfeito.`)) return; await api(`/courses/${id}`, { method: "DELETE" }); toast("Curso excluído"); bg.remove(); loadView(); };
+    del.onclick = async () => { if (!confirm(`Excluir o curso "${c.title}"? Apaga aulas, vídeos enviados só para o curso, prova e o progresso dos alunos (arquivos da Biblioteca continuam lá). Não pode ser desfeito.`)) return; await api(`/courses/${id}`, { method: "DELETE" }); toast("Curso excluído"); bg.remove(); loadView(); };
     bg.querySelector(".acts").prepend(del); }
   bg.querySelector("[name=audience]").onchange = e => { bg.querySelector("#unitPick").style.display = e.target.value === "units" ? "" : "none"; };
   const tbl = bg.querySelector("#lessons"), qdiv = bg.querySelector("#questions");
@@ -269,6 +294,17 @@ async function courseEditor(id, folders = []) {
       if (up) { tr.querySelector("[name=file_id]").value = up.id; nm.textContent = `arquivo: ${up.filename} (${(up.size / 1048576).toFixed(0)} MB)`; ok++; } else nm.textContent = "falha no envio — remova a linha ou tente de novo";
     }
     st.textContent = `${ok} de ${files.length} vídeo(s) enviado(s). Confira os títulos e clique em Salvar.`; saveBtn.disabled = false; e.target.value = "";
+  };
+  bg.querySelector("#addFromLib").onclick = async () => {
+    const pk = openModal("Adicionar aulas da Biblioteca", `<input class="in" id="lfq" placeholder="Buscar por nome ou pasta…" style="margin-bottom:8px"><div id="lfl" class="fg" style="max-height:55vh;overflow:auto;gap:4px"><div class="empty small">Carregando…</div></div>`, `<button type="button" class="btn p" id="lfOk">Adicionar selecionados</button>`);
+    let files = []; const icon = m => /^video\//.test(m || "") ? "🎬" : /pdf/.test(m || "") ? "📄" : /^image\//.test(m || "") ? "🖼️" : /^audio\//.test(m || "") ? "🎧" : "📎";
+    const draw = () => { const q = pk.querySelector("#lfq").value.toLowerCase(); const fl = files.filter(f => !q || (f.name + " " + f.path).toLowerCase().includes(q));
+      pk.querySelector("#lfl").innerHTML = fl.length ? fl.map(f => `<label class="row small" style="gap:8px;padding:6px 8px;border:1px solid var(--line);border-radius:8px"><input type="checkbox" value="${f.file_id}" ${lessons.some(l => +l.file_id === f.file_id) ? "disabled checked" : ""}><span>${icon(f.mime)}</span><span style="flex:1"><b>${esc(f.name)}</b><br><span class="muted">${esc(f.path || "Biblioteca")}</span></span></label>`).join("") : '<div class="empty small">Nada encontrado.</div>'; };
+    files = await api("/lib-files"); draw(); pk.querySelector("#lfq").oninput = draw;
+    pk.querySelector("#lfOk").onclick = () => { const ids = [...pk.querySelectorAll("#lfl input:checked:not(:disabled)")].map(i => +i.value); 
+      for (const fid of ids) { const f = files.find(x => x.file_id === fid); lessons.push({ title: f.name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim(), kind: /^video\//.test(f.mime || "") ? "video" : "pdf", file_id: f.file_id, file_name: f.name + " (Biblioteca)", file_status: f.status });
+        tbl.insertAdjacentHTML("beforeend", lrow(lessons[lessons.length - 1], lessons.length - 1)); }
+      pk.remove(); if (ids.length) toast(`${ids.length} aula(s) adicionada(s). Confira os títulos e salve.`); };
   };
   bg.querySelector("#addQ").onclick = () => { questions.push({ text: "", options: [], correct: 0 }); qdiv.insertAdjacentHTML("beforeend", qrow(questions[questions.length - 1], questions.length - 1)); };
   tbl.addEventListener("change", async e => {

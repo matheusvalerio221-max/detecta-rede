@@ -273,6 +273,14 @@ function courseFull(ctx, id, forEdit = false) {
   c.best = get("select max(score) score, max(passed) passed, count(*) attempts from course_results where course_id=? and user_id=?", id, ctx.user.id);
   const total = c.lessons.length, doneN = c.lessons.filter(l => l.done).length;
   c.progress = { total, done: doneN, pct: total ? Math.round(doneN / total * 100) : 0, quiz_required: c.questions.length > 0, passed: !!c.best?.passed, completed: total > 0 && doneN === total && (c.questions.length === 0 || !!c.best?.passed) };
+  c.workload_min = c.lessons.reduce((a, l) => a + (l.duration_min || 0), 0);
+  if (c.progress.completed) {
+    const ld = get(`select max(p.done_at) d from lesson_progress p join lessons l on l.id=p.lesson_id where l.course_id=? and l.active=1 and p.user_id=?`, id, ctx.user.id)?.d;
+    const qd = c.questions.length ? get("select min(attempted_at) d from course_results where course_id=? and user_id=? and passed=1", id, ctx.user.id)?.d : null;
+    c.progress.completed_at = [ld, qd].filter(Boolean).sort().pop() || null;
+    c.progress.cert_code = crypto.createHash("sha1").update(`detecta-cert:${id}:${ctx.user.id}:${c.progress.completed_at}`).digest("hex").slice(0, 10).toUpperCase();
+    c.progress.user_name = ctx.user.name;
+  }
   return c;
 }
 route("GET", "/courses", (ctx) => {
@@ -315,7 +323,7 @@ function saveLessons(courseId, lessons) {
     if (!l.title?.trim()) return; const kind = LESSON_KINDS.includes(l.kind) ? l.kind : "text";
     const v = [i, l.title.trim(), kind, (l.content || "").trim() || null, l.file_id ? int(l.file_id) : null, l.duration_min ? int(l.duration_min) : null];
     if (l.id && get("select 1 from lessons where id=? and course_id=?", l.id, courseId)) { run("update lessons set ord=?,title=?,kind=?,content=?,file_id=?,duration_min=?,active=1 where id=?", ...v, l.id); keep.push(l.id); }
-    else { const r = run("insert into lessons(course_id,ord,title,kind,content,file_id,duration_min) values(?,?,?,?,?,?,?)", courseId, ...v); keep.push(r.lastInsertRowid); if (v[4]) run("update files set ref_id=? where id=? and kind='lesson'", r.lastInsertRowid, v[4]); }
+    else { const r = run("insert into lessons(course_id,ord,title,kind,content,file_id,duration_min) values(?,?,?,?,?,?,?)", courseId, ...v); keep.push(r.lastInsertRowid); if (v[4] && !libHasFile(v[4])) run("update files set ref_id=? where id=? and kind='lesson'", r.lastInsertRowid, v[4]); }
   });
   run(`update lessons set active=0 where course_id=? ${keep.length ? `and id not in (${keep.map(() => "?").join(",")})` : ""}`, courseId, ...keep);
 }
@@ -335,6 +343,7 @@ const courseBody = (b) => { if (!b.title?.trim()) bad("Informe o título do curs
 route("POST", "/courses", (ctx) => {
   need(ctx, "university", 1); onlyHQ(ctx, "Apenas a franqueadora cria cursos."); const b = ctx.body; const v = courseBody(b);
   const r = run("insert into courses(title,description,category,audience,mandatory,pass_score,unit_ids,created_by) values(?,?,?,?,?,?,?,?)", ...v, ctx.user.id);
+  run("update courses set sequential=? where id=?", b.sequential ? 1 : 0, r.lastInsertRowid);
   saveLessons(r.lastInsertRowid, b.lessons); saveQuestions(r.lastInsertRowid, b.questions);
   log(ctx.user.id, null, "universidade", `Curso criado: ${v[0]}`);
   if (b.notify !== false) { const c = get("select * from courses where id=?", r.lastInsertRowid); const to = recipients.byRole(x => audienceOk(c, x));
@@ -344,12 +353,13 @@ route("POST", "/courses", (ctx) => {
 route("PUT", "/courses/:id", (ctx) => {
   need(ctx, "university", 2); onlyHQ(ctx); const b = ctx.body; const c = get("select * from courses where id=?", ctx.params.id); if (!c) throw new HttpError(404, "Curso não encontrado."); const v = courseBody(b);
   run("update courses set title=?,description=?,category=?,audience=?,mandatory=?,pass_score=?,unit_ids=?,active=? where id=?", ...v, b.active === false ? 0 : 1, c.id);
+  if (b.sequential !== undefined) run("update courses set sequential=? where id=?", b.sequential ? 1 : 0, c.id);
   if (Array.isArray(b.lessons)) saveLessons(c.id, b.lessons); if (Array.isArray(b.questions)) saveQuestions(c.id, b.questions);
   return courseFull(ctx, c.id, true);
 });
 route("DELETE", "/courses/:id", (ctx) => {
   need(ctx, "university", 3); onlyHQ(ctx); const c = get("select * from courses where id=?", ctx.params.id); if (!c) throw new HttpError(404, "Curso não encontrado.");
-  for (const f of all("select * from files where kind='lesson' and id in (select file_id from lessons where course_id=? and file_id is not null)", c.id)) { run("delete from files where id=?", f.id); try { fs.unlinkSync(path.join(UPLOAD_DIR, f.stored)); } catch {} removeDerived(f); }
+  for (const f of all("select * from files where kind='lesson' and id in (select file_id from lessons where course_id=? and file_id is not null) and id not in (select file_id from lessons where course_id<>? and file_id is not null)", c.id, c.id)) { if (libHasFile(f.id)) continue; run("delete from files where id=?", f.id); try { fs.unlinkSync(path.join(UPLOAD_DIR, f.stored)); } catch {} removeDerived(f); }
   run("delete from lesson_progress where lesson_id in (select id from lessons where course_id=?)", c.id); run("delete from lesson_views where lesson_id in (select id from lessons where course_id=?)", c.id);
   run("delete from course_results where course_id=?", c.id); run("delete from quiz_questions where course_id=?", c.id); run("delete from lessons where course_id=?", c.id); run("delete from courses where id=?", c.id);
   log(ctx.user.id, null, "universidade", `Curso excluído: ${c.title}`);
@@ -360,6 +370,7 @@ route("POST", "/courses/:id/lessons/:lid/view", (ctx) => { // registra visualiza
 });
 route("POST", "/courses/:id/lessons/:lid/done", (ctx) => {
   need(ctx, "university", 0); const c = courseFull(ctx, ctx.params.id); const l = c.lessons.find(x => x.id === int(ctx.params.lid)); if (!l) throw new HttpError(404, "Aula não encontrada.");
+  if (!ctx.body.undo && c.sequential) { const prev = c.lessons.slice(0, c.lessons.indexOf(l)).find(x => !x.done); if (prev) bad(`Conclua antes a aula "${prev.title}".`); }
   if (ctx.body.undo) run("delete from lesson_progress where user_id=? and lesson_id=?", ctx.user.id, l.id); else run("insert or ignore into lesson_progress(user_id,lesson_id) values(?,?)", ctx.user.id, l.id);
   const after = courseFull(ctx, c.id);
   if (after.progress.completed && !c.progress.completed) log(ctx.user.id, ctx.user.unit_id, "universidade", `Curso concluído: ${c.title}`, `course:${c.id}`);
@@ -374,3 +385,41 @@ route("POST", "/courses/:id/quiz", (ctx) => {
   if (passed && !c.best?.passed) log(ctx.user.id, ctx.user.unit_id, "universidade", `Aprovado na prova de "${c.title}" (${score}%)`, `course:${c.id}`);
   return { score, passed: !!passed, hits, total: qs.length, pass_score: c.pass_score, review: qs.map(q => ({ id: q.id, correct: q.correct, yours: int(ans[q.id], -1) })) };
 });
+
+/* Trilhas: aulas tiradas da Biblioteca (o arquivo continua lá; o curso só aponta para ele) */
+route("GET", "/lib-files", (ctx) => {
+  need(ctx, "university", 1); onlyHQ(ctx); const q = String(ctx.query.q || "").trim().toLowerCase();
+  const items = all("select i.id, i.parent_id, i.type, i.name, i.file_id, f.mime, f.pages, f.proc_status from lib_items i left join files f on f.id=i.file_id");
+  const byId = Object.fromEntries(items.map(i => [i.id, i]));
+  const pathOf = (i) => { const p = []; let cur = i.parent_id ? byId[i.parent_id] : null; while (cur) { p.unshift(cur.name); cur = cur.parent_id ? byId[cur.parent_id] : null; } return p.join(" › "); };
+  return items.filter(i => i.type === "file" && i.file_id).map(i => ({ item_id: i.id, file_id: i.file_id, name: i.name, mime: i.mime, pages: i.pages, status: i.proc_status, path: pathOf(i) }))
+    .filter(i => !q || (i.name + " " + i.path).toLowerCase().includes(q)).sort((a, b) => (a.path + a.name).localeCompare(b.path + b.name, "pt-BR")).slice(0, 300);
+});
+
+/* Lembrete semanal (segunda-feira) para quem tem curso obrigatório pendente */
+export function pendingMandatory(u) {
+  const cs = all("select * from courses where active=1 and mandatory=1").map(c => ({ ...c, unit_ids: J(c.unit_ids) })).filter(c => audienceOk(c, u));
+  return cs.map(c => {
+    const total = get("select count(*) n from lessons where course_id=? and active=1", c.id).n; if (!total) return null;
+    const done = get("select count(*) n from lesson_progress p join lessons l on l.id=p.lesson_id where l.course_id=? and l.active=1 and p.user_id=?", c.id, u.id).n;
+    const hasQuiz = !!get("select 1 from quiz_questions where course_id=? and active=1 limit 1", c.id);
+    const passed = !!get("select 1 from course_results where course_id=? and user_id=? and passed=1 limit 1", c.id, u.id);
+    return done === total && (!hasQuiz || passed) ? null : { id: c.id, title: c.title, total, done, quiz: hasQuiz && !passed };
+  }).filter(Boolean);
+}
+export function initCourseReminders() {
+  run("create table if not exists course_reminders (user_id INTEGER NOT NULL, week TEXT NOT NULL, sent_at TEXT NOT NULL DEFAULT (datetime('now')), PRIMARY KEY(user_id, week))");
+  const tick = () => { try {
+    const br = new Date(Date.now() - 3 * 3600e3); if (br.getUTCDay() !== 1 || br.getUTCHours() < 9 || br.getUTCHours() >= 18) return;
+    const week = br.toISOString().slice(0, 10); let n = 0;
+    for (const u of all("select id, name, email, role_key, unit_id from users where active=1 and approval='aprovado'")) {
+      if (!/@/.test(u.email || "") || get("select 1 from course_reminders where user_id=? and week=?", u.id, week)) continue;
+      const pend = pendingMandatory(u); if (!pend.length) continue;
+      const rows = pend.map(p => `<li><b>${E(p.title)}</b>: ${p.done} de ${p.total} aulas${p.quiz ? " · falta a prova" : ""}</li>`).join("");
+      enqueue([u.email], `Treinamento obrigatório pendente (${pend.length})`, layout("Você tem treinamento obrigatório pendente", `<p>Olá, ${E(u.name.split(" ")[0])}!</p><p>Estes cursos obrigatórios da Universidade Detecta ainda não foram concluídos:</p><ul>${rows}</ul><p>Acesse o Portal do Franqueado › Universidade para continuar de onde parou. Ao concluir, o certificado fica disponível no próprio curso.</p>`));
+      run("insert into course_reminders(user_id, week) values(?,?)", u.id, week); n++;
+    }
+    if (n) console.log(`lembrete de cursos obrigatórios: ${n} pessoa(s)`);
+  } catch (e) { console.error("lembrete cursos", e.message); } };
+  setTimeout(tick, 90e3); setInterval(tick, 60 * 60e3);
+}

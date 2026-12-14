@@ -283,6 +283,15 @@ route("PUT", "/users/:id", (ctx) => {
   if (b.password && b.password.length < 8) bad("A senha precisa ter ao menos 8 caracteres.");
   run("update users set name=?,role_key=?,unit_id=?,active=? where id=?", b.name, b.role_key, b.unit_id || null, b.active === false ? 0 : 1, t.id);
   if (b.password) run("update users set password_hash=? where id=?", hashPassword(b.password), t.id);
+  if (b.email !== undefined && isNetwork(ctx.user)) { // trocar o e-mail de login (só a franqueadora)
+    const em = String(b.email || "").trim().toLowerCase();
+    if (em !== t.email) {
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em)) bad("E-mail inválido.");
+      if (get("select 1 from users where lower(email)=? and id<>?", em, t.id)) bad("Já existe um usuário com esse e-mail.");
+      run("update users set email=? where id=?", em, t.id);
+      log(ctx.user.id, t.unit_id, "usuario", `E-mail de login de ${t.name} trocado de ${t.email} para ${em}`);
+    }
+  }
   return get("select id,name,email,role_key,unit_id,active from users where id=?", t.id);
 });
 route("GET", "/roles", () => all("select * from roles order by key").map(x => ({ ...x, perms: { ...DEFAULT_PERMS[x.key], ...JSON.parse(x.perms || "{}") } })));
