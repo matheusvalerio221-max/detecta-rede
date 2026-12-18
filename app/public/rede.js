@@ -423,6 +423,33 @@ const IA_VIEWS = {
         catch { e.target.checked = !on; } };
     });
   },
+  learn: async (el) => {
+    const st = state.learnSt || "pendente"; const d = await api(`/wa/learnings?status=${st}`);
+    const cnt = (k) => d.counts[k] || 0;
+    el.innerHTML = `<div class="card" style="margin-bottom:12px"><div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:10px">
+        <div><b>A assistente lê todas as conversas</b> (grupos e privado) e guarda o que vale: perguntas e respostas da equipe, orientações e combinados. Lê 10 min depois que a equipe responde num grupo e todo dia às 20h.<br><span class="small muted">${d.auto ? "O que a equipe respondeu entra sozinho; o que franqueado disse espera aqui sua aprovação." : "Tudo espera sua aprovação."} ${d.last_run ? `Última análise: ${dt(d.last_run)}.` : "Ainda não analisou nada."} ${d.waiting ? `${d.waiting} mensagem(ns) esperando análise.` : "Tudo analisado."}</span></div>
+        <div class="row" style="gap:8px"><label class="ck small" title="O que a equipe da franqueadora responde nas conversas entra sozinho; o resto espera sua aprovação"><input type="checkbox" id="lnAuto" ${d.auto ? "checked" : ""}> Guardar sozinho o que a equipe responder</label>
+        <button class="btn p s" id="lnRun" ${d.running ? "disabled" : ""}>${d.running ? "Analisando…" : "Analisar conversas agora"}</button></div></div></div>
+      <div class="seg" style="margin-bottom:10px">${[["pendente", "Para revisar"], ["aprovado", "Aprovados"], ["descartado", "Descartados"]].map(([k, n]) => `<button class="btn s ${k === st ? "p" : ""}" data-lst="${k}">${n} (${cnt(k)})</button>`).join(" ")}</div>
+      ${d.items.length ? `<div class="qlist">${d.items.map(x => `<div class="card qi" data-l="${x.id}">
+        <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:6px"><div class="small muted"><b>${esc(x.unit_name || "Rede")}</b> · ${x.origin === "grupo" ? "grupo" : "privado"} · ${dt(x.created_at)}${x.topic ? ` · ${esc(x.topic)}` : ""}</div>
+          <div class="row" style="gap:6px">${x.who === "equipe" ? '<span class="pill ok">resposta da equipe</span>' : x.who === "franqueado" ? '<span class="pill warn">dito por franqueado</span>' : '<span class="pill">da assistente</span>'}<span class="pill ${x.confidence === "alta" ? "ok" : x.confidence === "media" ? "warn" : "bad"}">confiança ${esc(x.confidence || "?")}</span>${x.decided_by_name ? `<span class="small muted">por ${esc(x.decided_by_name.split(" ")[0])}</span>` : ""}</div></div>
+        <label class="f" style="margin-top:8px">Pergunta</label><textarea class="in" rows="2" data-q>${esc(x.question)}</textarea>
+        <label class="f">Resposta que ela vai usar</label><textarea class="in" rows="4" data-a>${esc(x.answer)}</textarea>
+        ${x.evidence ? `<div class="small muted" style="margin-top:4px">Trecho da conversa: “${esc(x.evidence)}”</div>` : ""}
+        <div class="row" style="justify-content:flex-end;gap:6px;margin-top:8px">${st !== "descartado" ? '<button class="btn s" data-ld style="color:var(--bad)">Descartar</button>' : '<button class="btn s" data-lp>Voltar para revisar</button>'}
+          <button class="btn s p" data-la>${st === "aprovado" ? "Salvar correção" : "Aprovar e ensinar"}</button></div></div>`).join("")}</div>`
+        : `<div class="card"><div class="empty">${IC.check}<p>${st === "pendente" ? "Nada para revisar agora." : "Nada aqui ainda."}</p></div></div>`}`;
+    el.querySelectorAll("[data-lst]").forEach(b => b.onclick = () => { state.learnSt = b.dataset.lst; loadView(); });
+    el.querySelector("#lnAuto").onchange = async e => { await api("/wa/learnings/auto", { method: "PUT", body: { on: e.target.checked } }); toast(e.target.checked ? "Ligado: o que a equipe responder entra sozinho" : "Desligado: tudo passa pela sua aprovação"); loadView(); };
+    el.querySelector("#lnRun").onclick = async e => { e.target.disabled = true; e.target.textContent = "Analisando… (pode levar 1-2 min)"; try { const r = await api("/wa/learnings/run", { method: "POST" }); toast(r.running ? "Já está analisando" : `${r.conversations} conversa(s) lida(s) · ${r.added} aprendizado(s) novo(s)${r.left ? ` · faltam ${r.left}, clique de novo` : ""}`); } finally { loadView(); } };
+    const act = async (b, status) => { const c = b.closest("[data-l]"); b.disabled = true;
+      try { await api(`/wa/learnings/${c.dataset.l}`, { method: "PUT", body: { question: c.querySelector("[data-q]").value, answer: c.querySelector("[data-a]").value, status } });
+        toast(status === "aprovado" ? "Pronto: a assistente aprendeu" : status === "descartado" ? "Descartado" : "Voltou para revisão"); loadView(); } catch { b.disabled = false; } };
+    el.querySelectorAll("[data-la]").forEach(b => b.onclick = () => act(b, "aprovado"));
+    el.querySelectorAll("[data-ld]").forEach(b => b.onclick = () => act(b, "descartado"));
+    el.querySelectorAll("[data-lp]").forEach(b => b.onclick = () => act(b, "pendente"));
+  },
   queue: async (el) => {
     const q = await api("/wa/queue"); const open = q.filter(x => x.status === "aberta");
     el.innerHTML = q.length ? `<div class="qlist">${q.map(x => { const late = x.status === "aberta" && x.due_at && P(x.due_at) < new Date();
@@ -562,7 +589,7 @@ views.kb = async () => {
       openModal(esc(d.title), `<p class="small muted">${ch.length} trechos lidos. É isso que a assistente consegue consultar.</p><div class="kbr" style="max-height:60vh;overflow:auto">${ch.map(c => `<div class="kbi"><div class="small muted">${c.ord + 1}${c.ref ? " · " + esc(c.ref) : ""}</div><div class="kbs" style="white-space:pre-wrap">${esc(c.text)}</div></div>`).join("")}</div>`); }); });
   if (st.lendo) setTimeout(() => { if (state.view === "kb") loadView(); }, 4000);
 };
-const IA_TABS = [["ins", "📊 Painel"], ["cfg", "Configuração"], ["groups", "Grupos"], ["queue", "Fila de dúvidas"], ["conv", "Conversas"], ["stats", "Indicadores"], ["cost", "Custos da IA"], ["test", "Testar"]];
+const IA_TABS = [["ins", "📊 Painel"], ["cfg", "Configuração"], ["groups", "Grupos"], ["queue", "Fila de dúvidas"], ["learn", "🧠 Aprendizados"], ["conv", "Conversas"], ["stats", "Indicadores"], ["cost", "Custos da IA"], ["test", "Testar"]];
 async function iaHead() {
   const [st, s] = await Promise.all([api("/wa/status").catch(() => ({ state: "erro" })), api("/wa/stats").catch(() => ({}))]);
   const on = st.state === "open"; const tab = state.iaTab || "ins";

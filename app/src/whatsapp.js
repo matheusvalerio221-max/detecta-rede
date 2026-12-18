@@ -44,6 +44,12 @@ export function initWhatsapp() {
     in_tok INTEGER, out_tok INTEGER, usd REAL NOT NULL DEFAULT 0, rate REAL, brl REAL NOT NULL DEFAULT 0); CREATE INDEX IF NOT EXISTS idx_ai_usage_at ON ai_usage(at);`);
   usdBrl().catch(() => {}); setInterval(() => usdBrl().catch(() => {}), 3600e3);
   setInterval(() => { askRatings().catch(e => console.error("wa rating", e.message)); }, 60e3);
+  db.exec(`CREATE TABLE IF NOT EXISTS wa_learnings (id INTEGER PRIMARY KEY AUTOINCREMENT, conv_id INTEGER, unit_id INTEGER, question TEXT NOT NULL, answer TEXT NOT NULL, topic TEXT,
+    who TEXT, origin TEXT, confidence TEXT, evidence TEXT, status TEXT NOT NULL DEFAULT 'pendente', faq_doc_id INTEGER, decided_by INTEGER, decided_at TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+    CREATE INDEX IF NOT EXISTS idx_wa_learn_status ON wa_learnings(status);`);
+  // análise diária das conversas (20h, horário de Brasília) — cada mensagem é lida uma vez só
+  setInterval(() => { const br = new Date(Date.now() - 3 * 3600e3); const day = br.toISOString().slice(0, 10);
+    if (br.getUTCHours() >= 20 && setting("wa_learn_day") !== day) { setSetting("wa_learn_day", day); runLearning().catch(e => console.error("wa learn run", e.message)); } }, 10 * 60e3);
 }
 
 /* ---------- Evolution API ---------- */
@@ -168,13 +174,13 @@ const EMERG = "⚠️ Em caso de acidente, intoxicação ou exposição a produt
 const SYSTEM = (unit) => `Você é a Assistente Detecta, que tira dúvidas dos franqueados da rede Detecta (controle de pragas urbanas) pelo WhatsApp. Está falando com a unidade ${unit}.
 Regras obrigatórias:
 1. Responda SÓ com base nos TRECHOS fornecidos (manuais, POPs, vídeos, folhetos e respostas aprovadas da rede). Nunca use conhecimento de fora nem invente.
-2. Os trechos vêm de VÁRIOS materiais: leia todos e JUNTE as informações úteis numa resposta completa e organizada (ex.: identificação, método, produto/princípio ativo, cuidados, frequência), sem repetir.
-3. Termine com as fontes usadas (até 3): "Fontes: <material>, <página/minuto>; <material>, …".
+2. Os trechos vêm de VÁRIOS materiais: leia todos e junte o que responde a pergunta, sem repetir. Seja objetiva: sem introdução, sem repetir a pergunta e sem assuntos que não foram perguntados.
+3. Termine com uma linha em branco e as fontes (até 2) em itálico: "_Fonte: <material>, <página/minuto>_".
 4. Só se NENHUM trecho tiver relação com a pergunta, responda exatamente: [ENCAMINHAR] e mais nada. Se os trechos respondem em parte, responda o que eles dizem e diga o que falta confirmar com a franqueadora.
 5. Pergunta vaga: faça UMA pergunta de esclarecimento curta.
 6. Preço e garantia: informe só a referência do material e diga que pode mudar conforme a análise do local.
 7. Produto químico: oriente seguir o rótulo e a FDS.
-8. Português simples, frases curtas, em tópicos curtos quando ajudar; no máximo 12 linhas. Sem saudações longas. Não use markdown de títulos; pode usar *negrito* do WhatsApp.
+8. FORMATO (WhatsApp): comece com a resposta direta em 1 ou 2 frases. Depois detalhe o que for útil para executar (método, produto/princípio ativo, como aplicar, cuidados, frequência) em até 6 tópicos começando com "• ", cada um com o termo principal em *negrito* e 1 ou 2 linhas. Deixe UMA LINHA EM BRANCO entre a abertura, os tópicos e a fonte. Tamanho de meio termo: completo para o franqueado agir, sem enrolação (no máximo 14 linhas e 1.000 caracteres). Português simples. Sem saudação, sem "espero ter ajudado", sem títulos com #.
 9. Caso de um cliente específico de outra unidade nunca vira resposta.`;
 /* busca ampla: pega muitos trechos e escolhe os melhores de materiais diferentes (máx. 3 por material, até 10) */
 function gather(q) {
@@ -251,6 +257,7 @@ export async function handleIncoming(phone, text, kind, pushName) {
 
   const rule = RULES.find(r => r.re.test(t)); const topic = topicOf(t);
   if (rule?.emergency) { await escalate(conv, who, phone, t, "emergencia", "emergência"); return reply(conv, phone, EMERG); }
+  if (!ACK.test(t)) await reply(conv, phone, holdMsg(who.name)); // regra da franqueadora: avisa que está analisando antes de responder
   if (wantsHuman(t)) { await escalate(conv, who, phone, t, topic, "pedido de atendimento humano"); return reply(conv, phone, "Certo, encaminhei para a franqueadora. Você recebe a resposta aqui em até 4 horas úteis."); }
   if (topic === "juridico" || (topic === "emergencia")) { await escalate(conv, who, phone, t, topic, "assunto que exige a franqueadora"); return reply(conv, phone, "Esse assunto é tratado direto pela franqueadora. Já encaminhei e você recebe a resposta aqui em até 4 horas úteis."); }
 
@@ -262,7 +269,7 @@ export async function handleIncoming(phone, text, kind, pushName) {
   try { ans = await groqChat([{ role: "system", content: SYSTEM(who.unit_name) }, ...hist, { role: "user", content: `TRECHOS DOS MATERIAIS:\n${ctx}\n\nPERGUNTA DO FRANQUEADO:\n${t}` }], 900); }
   catch (e) { console.error("groq", e.message); await escalate(conv, who, phone, t, topic, "falha na IA"); return reply(conv, phone, "Tive um problema para consultar os manuais agora. Encaminhei sua dúvida para a franqueadora."); }
   if (!ans || /\[ENCAMINHAR\]/i.test(ans)) { run("update wa_conversations set not_found=not_found+1 where id=?", conv.id); await escalate(conv, who, phone, t, topic, "material não responde"); return reply(conv, phone, "Os manuais não respondem isso com segurança. Encaminhei para a franqueadora e você recebe a resposta aqui em até 4 horas úteis."); }
-  if (topic === "comercial" && /pre[çc]o|valor|desconto/i.test(t)) ans += "\n\n_Valores são referência e podem mudar conforme a análise do local._";
+  ans = tidy(ans); if (topic === "comercial" && /pre[çc]o|valor|desconto/i.test(t)) ans += "\n\n_Valores são referência e podem mudar conforme a análise do local._";
   return reply(conv, phone, ans, srcList(hits));
 }
 /* =====================================================================
@@ -278,6 +285,12 @@ function isHQ(phone) {
   if (all("select whatsapp from ia_contacts").some(c => same(c.whatsapp, phone))) return true;
   return hqExtra().some(n => same(n, phone));
 }
+/* espaçamento no WhatsApp: linha em branco antes dos tópicos e da fonte, sem buracos duplos */
+const tidy = (a) => String(a || "").replace(/\r/g, "").replace(/^#+\s*/gm, "").replace(/^\s*[-*]\s+/gm, "• ")
+  .replace(/([^\n])\n(• )/, "$1\n\n$2").replace(/([^\n])\n(_?Fontes?:)/i, "$1\n\n$2").replace(/\n{3,}/g, "\n\n").trim();
+/* primeira resposta a toda pergunta de franqueado (regra da franqueadora) */
+const holdMsg = (name) => { const f = String(name || "").trim().split(/\s+/)[0]; const ok = f && /^[a-zà-ú]{2,}$/i.test(f) && !/^(detecta|franquia|unidade|empresa|dedetizadora|controle|grupo)$/i.test(f);
+  return `Olá${ok ? ", " + f[0].toUpperCase() + f.slice(1).toLowerCase() : ""}! Estou analisando sua pergunta e lhe retorno logo em seguida.`; };
 const ACK = /^(ok+|okay|blz|beleza|show|top|valeu|vlw|obrigad[oa]s?|obg|bom dia|boa tarde|boa noite|oi+|ol[aá]|kkk+|rs+|haha+|sim|n[aã]o|certo|perfeito|combinado|👍|🙏|👏)[!. ]*$/i;
 const ASKS = /\?|^(como|qual|quais|quando|onde|quanto|quantos|quantas|por ?que|o que|pode|posso|podemos|devo|deve|tem como|existe|algu[eé]m sabe|algu[eé]m tem|d[uú]vida|me ajuda|ajuda)\b/i;
 async function isQuestion(t) {
@@ -310,6 +323,8 @@ function matReply(mats, H) {
   return H(`${mats.length > 1 ? "aqui estão os materiais" : "aqui está o material"}:\n\n${mats.map(f => `📎 *${nm(f)}*\n${site}/#lib=${f.id}`).join("\n\n")}\n\nO link abre no Portal do Franqueado (entre com o seu login) e lá você assiste ou lê direto.`);
 }
 
+let learnSoon = null; const teamAt = new Map(); const TEAM_QUIET = 30 * 60e3; // 30 min de silêncio depois que a equipe fala no grupo
+const teamSpoke = (gjid, since) => (teamAt.get(gjid) || 0) > since;
 export function handleGroup(gjid, phone, text, kind, pushName, quoted) {
   text = noMentions(text);
   const g = get("select * from wa_groups where jid=?", gjid);
@@ -317,7 +332,14 @@ export function handleGroup(gjid, phone, text, kind, pushName, quoted) {
   run("update wa_groups set seen_at=datetime('now') where jid=?", gjid);
   if (!g.active || !g.unit_id) return;
   phone = digits(phone); const t = (text || "").trim();
-  if (isHQ(phone)) { learnFromTeam(g, phone, t, pushName, quoted).catch(e => console.error("wa learn", e.message)); return; }
+  if (isHQ(phone)) { // a equipe da franqueadora entrou na conversa: a assistente para na hora
+    teamAt.set(gjid, Date.now());
+    for (const [k, p] of pending) if (k.startsWith(gjid + "|")) { clearTimeout(p.timer); pending.delete(k); // pergunta que a assistente ia responder: fica guardada
+      if (p.texts.length) { const c = convFor(gjid, { unit_id: g.unit_id, name: `Grupo: ${g.name || ""}`.trim() }); saveMsg(c, "in", `[${p.pushName || k.split("|")[1]}] ${p.texts.join("\n")}`, p.kind); } }
+    clearTimeout(learnSoon); learnSoon = setTimeout(() => runLearning().catch(e => console.error("wa learn run", e.message)), 10 * 60e3); // 10 min depois da última fala da equipe, guarda o que foi ensinado
+    learnFromTeam(g, phone, t, pushName, quoted).catch(e => console.error("wa learn", e.message)); return; }
+  if (Date.now() - (teamAt.get(gjid) || 0) < TEAM_QUIET) { // equipe conversando no grupo: assistente fica quieta, só guarda a mensagem
+    if (t) { const c = convFor(gjid, { unit_id: g.unit_id, name: `Grupo: ${g.name || ""}`.trim() }); saveMsg(c, "in", `[${pushName || phone}] ${t}`, kind); } return; }
   const k = gjid + "|" + phone; const p = pending.get(k) || { texts: [], kind: "text" };
   if (t) p.texts.push(t); if (kind === "audio") p.kind = "audio"; p.quoted = quoted; p.pushName = pushName;
   clearTimeout(p.timer); p.timer = setTimeout(() => { pending.delete(k); groupQuestion(g, phone, p.texts.join("\n"), p.kind, p.pushName, p.quoted).catch(e => console.error("wa group", e)); }, 12000);
@@ -357,7 +379,7 @@ async function isAnswer(q, a) {
 const teamName = (phone, pushName) => all("select name, whatsapp from ia_contacts").find(c => same(c.whatsapp, phone))?.name || pushName || phone;
 async function learnFromTeam(g, phone, t, pushName, quoted) {
   t = noMentions(t);
-  const conv = get("select * from wa_conversations where phone=? and status='aberta' order by id desc limit 1", g.jid);
+  const conv = t ? convFor(g.jid, { unit_id: g.unit_id, name: `Grupo: ${g.name || ""}`.trim() }) : null;
   if (conv && t) saveMsg(conv, "out", `[Equipe · ${pushName || phone}] ${t}`, "equipe");
   if (!t || t.length < 3 || ACK.test(t)) return;
   const who = teamName(phone, pushName);
@@ -390,6 +412,84 @@ async function learnFromTeam(g, phone, t, pushName, quoted) {
     log(null, g.unit_id, "assistente", `Resposta da equipe no grupo aprendida (#${id})`);
   }
 }
+/* ---------- aprendizados: a assistente lê as conversas e propõe o que guardar ----------
+   Uma vez por dia (ou no botão "Analisar agora") lê as mensagens novas de grupos e privado, separa o que é
+   conhecimento útil para a rede (pergunta + resposta/orientação) e deixa na aba Aprendizados.
+   Só vira conhecimento da assistente depois de aprovado (ou automático, se a franqueadora ligar a opção). */
+const LEARN_PROMPT = `Você analisa conversas de WhatsApp da rede de franquias Detecta (controle de pragas urbanas) para montar a base de conhecimento da assistente dos franqueados.
+Linhas que começam com [Equipe · Nome] são da FRANQUEADORA (fonte confiável). Linhas "ASSISTENTE:" são respostas automáticas da própria assistente (não são fonte nova; só conte se a equipe confirmou ou corrigiu). As demais linhas [Nome] são de franqueados.
+Extraia SOMENTE conhecimento útil e reaproveitável por toda a rede: técnica de controle de pragas, produtos e uso, procedimentos, sistema SmartCip, vendas e orçamento (critérios, não valores de um cliente específico), documentos, regras e combinados da franqueadora.
+Para cada item gere uma pergunta genérica (como outro franqueado perguntaria) e a resposta completa e objetiva, em português, sem nomes de clientes, telefones, endereços ou dados pessoais.
+NÃO extraia: conversa social, cumprimentos, "vou verificar"/"já respondo", agendamentos pontuais, reclamações pessoais, assuntos jurídicos ou de emergência, nem respostas que estejam erradas ou inseguras tecnicamente. Se a resposta da conversa estiver incompleta, só inclua o que foi de fato dito.
+Responda APENAS com JSON: {"itens":[{"pergunta":"...","resposta":"...","tema":"...","quem":"equipe|franqueado|assistente","confianca":"alta|media|baixa","trecho":"frase curta da conversa que comprova"}]}. Sem itens: {"itens":[]}.`;
+async function learnAI(messages) {
+  if (CLAUDE_KEY) { try { return await claudeChat(messages, 3000, "aprendizado"); } catch (e) { console.error("claude aprendizado:", e.message); } }
+  return groqChat(messages, 3000);
+}
+const normQ = (t) => String(t || "").toLowerCase().normalize("NFD").replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
+let learning = false;
+export async function runLearning({ max = 60 } = {}) {
+  if (learning) return { running: true }; learning = true;
+  try {
+    const last = Number(setting("wa_learn_last_msg") || 0);
+    const convs = all(`select c.id, c.unit_id, c.contact_name, c.phone, max(m.id) top from wa_messages m join wa_conversations c on c.id=m.conv_id where m.id>? group by c.id order by top limit ?`, last, max);
+    let added = 0, auto = 0, top = last;
+    for (const c of convs) {
+      const msgs = all("select id, dir, kind, text from wa_messages where conv_id=? and id<=? order by id desc limit 80", c.id, c.top).reverse();
+      const fresh = msgs.filter(m => m.id > last && m.text); if (!fresh.length) { top = Math.max(top, c.top); continue; }
+      const team = fresh.some(m => m.kind === "equipe"), humanIn = fresh.filter(m => m.dir === "in").length;
+      if (!team && humanIn < 2 && !fresh.some(m => m.dir === "in" && String(m.text).length > 60)) { top = Math.max(top, c.top); continue; } // nada para aprender
+      const txt = msgs.filter(m => m.text).map(m => (m.dir === "out" && m.kind !== "equipe" ? "ASSISTENTE: " : "") + String(m.text).slice(0, 1500)).join("\n").slice(-24000);
+      let out; try { out = await learnAI([{ role: "system", content: LEARN_PROMPT }, { role: "user", content: `Conversa (${c.contact_name || "privado"}):\n${txt}` }]); }
+      catch (e) { console.error("wa learn", e.message); break; } // sem IA agora: tenta de novo na próxima
+      top = Math.max(top, c.top);
+      let itens = []; try { itens = JSON.parse(String(out).replace(/^[^{]*/, "").replace(/[^}]*$/, "")).itens || []; } catch { itens = []; }
+      const known = new Set([...all("select question from wa_learnings").map(x => normQ(x.question)), ...all("select title from kb_docs where source='faq'").map(x => normQ(x.title))]);
+      for (const it of itens) {
+        const q = String(it.pergunta || "").trim().slice(0, 1000), a = String(it.resposta || "").trim().slice(0, 4000);
+        if (q.length < 8 || a.length < 15 || known.has(normQ(q)) || NO_FAQ.includes(topicOf(q))) continue;
+        known.add(normQ(q));
+        const id = run("insert into wa_learnings(conv_id,unit_id,question,answer,topic,who,origin,confidence,evidence) values(?,?,?,?,?,?,?,?,?)",
+          c.id, c.unit_id, q, a, String(it.tema || "").slice(0, 80), String(it.quem || "").slice(0, 20), c.phone?.includes("@g.us") ? "grupo" : "privado", String(it.confianca || "").slice(0, 10), String(it.trecho || "").slice(0, 400)).lastInsertRowid;
+        added++;
+        if (setting("wa_learn_auto") !== "0" && it.quem === "equipe" && it.confianca !== "baixa") { approveLearning(id, null); auto++; }
+      }
+    }
+    if (top > last) setSetting("wa_learn_last_msg", top);
+    setSetting("wa_learn_last_run", new Date().toISOString());
+    if (added) log(null, null, "assistente", `Análise das conversas: ${added} aprendizado(s) novo(s)${auto ? `, ${auto} aprovado(s) automaticamente` : ""}`);
+    const left = get("select count(*) n from (select distinct conv_id from wa_messages where id>?)", top).n;
+    return { conversations: convs.length, added, auto, left };
+  } finally { learning = false; }
+}
+function approveLearning(id, userId) {
+  const l = get("select * from wa_learnings where id=?", id); if (!l) return;
+  let doc = l.faq_doc_id;
+  if (doc && get("select 1 from kb_docs where id=?", doc)) writeFaq(doc, l.question, l.answer); else doc = saveFaq(l.question, l.answer, userId);
+  run("update kb_docs set category='Aprendizado das conversas' where id=?", doc);
+  run("update wa_learnings set status='aprovado', faq_doc_id=?, decided_by=?, decided_at=datetime('now') where id=?", doc, userId, id);
+}
+route("GET", "/wa/learnings", (ctx) => {
+  onlyHQ(ctx); const st = ["pendente", "aprovado", "descartado"].includes(ctx.query.status) ? ctx.query.status : "pendente";
+  const items = all(`select l.*, un.name unit_name, u.name decided_by_name from wa_learnings l left join units un on un.id=l.unit_id left join users u on u.id=l.decided_by where l.status=? order by l.id desc limit 500`, st);
+  const counts = Object.fromEntries(all("select status, count(*) n from wa_learnings group by status").map(x => [x.status, x.n]));
+  const last = Number(setting("wa_learn_last_msg") || 0);
+  return { items, counts, auto: setting("wa_learn_auto") !== "0", last_run: setting("wa_learn_last_run") || null, running: learning,
+    waiting: get("select count(*) n from wa_messages where id>?", last).n };
+});
+route("POST", "/wa/learnings/run", async (ctx) => { onlyHQ(ctx); return runLearning({ max: 40 }); });
+route("PUT", "/wa/learnings/auto", (ctx) => { onlyHQ(ctx, true); setSetting("wa_learn_auto", ctx.body.on ? "1" : "0"); return { ok: true }; });
+route("PUT", "/wa/learnings/:id", (ctx) => {
+  onlyHQ(ctx); const l = get("select * from wa_learnings where id=?", ctx.params.id); if (!l) throw new HttpError(404, "Não encontrado.");
+  const q = ctx.body.question !== undefined ? String(ctx.body.question).trim().slice(0, 1000) : l.question, a = ctx.body.answer !== undefined ? String(ctx.body.answer).trim().slice(0, 4000) : l.answer;
+  if (q.length < 5 || a.length < 5) bad("Preencha a pergunta e a resposta.");
+  run("update wa_learnings set question=?, answer=? where id=?", q, a, l.id);
+  const st = ctx.body.status || l.status;
+  if (st === "aprovado") approveLearning(l.id, ctx.user.id);
+  else if (st === "descartado" || st === "pendente") { if (l.faq_doc_id) dropFaq(l.faq_doc_id); run("update wa_learnings set status=?, faq_doc_id=null, decided_by=?, decided_at=datetime('now') where id=?", st, ctx.user.id, l.id); }
+  return get("select * from wa_learnings where id=?", l.id);
+});
+
 async function groupQuestion(g, phone, t, kind, pushName, quoted) {
   const unit = get("select id, name from units where id=?", g.unit_id); if (!unit) return;
   const name = (allowedNumbers().find(a => same(a.digits, phone))?.name) || pushName || phone;
@@ -401,19 +501,24 @@ async function groupQuestion(g, phone, t, kind, pushName, quoted) {
   if (!(await isQuestion(t))) return;
   const first = (() => { const f = String(name || "").trim().split(/\s+/)[0] || ""; return /^(detecta|franquia|unidade|empresa|dedetizadora|controle)$/i.test(f) || !/^[a-zà-ú]{2,}$/i.test(f) ? "" : f; })(); // "Detecta Salto" não é nome de pessoa
   const H = (s) => first ? `${first}, ${s}` : s[0].toUpperCase() + s.slice(1);
-  const say = async (text, sources) => { saveMsg(conv, "out", text, "text", sources); try { await sendText(g.jid, text, quoted); } catch (e) { console.error("wa group send", e.message); } };
+  const started = Date.now() - 13000; // a pergunta chegou ~12 s antes (espera de mensagens seguidas)
+  const say = async (text, sources) => { if (teamSpoke(g.jid, started)) return; // a equipe respondeu: a assistente não fala mais
+    saveMsg(conv, "out", text, "text", sources); try { await sendText(g.jid, text, quoted); } catch (e) { console.error("wa group send", e.message); } };
   const rule = RULES.find(r => r.re.test(t)); const topic = topicOf(t);
   if (rule?.emergency) { await escalate(conv, who, g.jid, t, "emergencia", "emergência (grupo)"); return say(EMERG); }
+  await say(holdMsg(first)); // regra da franqueadora: avisa que está analisando antes de responder
   if (MAT_RE.test(t)) { const mats = findMaterials(t); if (mats.length) return say(matReply(mats, H)); }
   if (wantsHuman(t) || topic === "juridico" || topic === "emergencia") { await escalate(conv, who, g.jid, t, topic, "assunto da franqueadora (grupo)"); return say(H(`esse assunto é com a equipe da franqueadora. Já chamei e a resposta vem aqui no grupo em até 4 horas úteis.`)); }
+  if (teamSpoke(g.jid, started)) return;
   const hits = gather(t);
   if (!hits.length) { run("update wa_conversations set not_found=not_found+1 where id=?", conv.id); await escalate(conv, who, g.jid, t, topic, "não encontrado no material (grupo)"); return say(H(`não encontrei isso nos manuais da rede. Já chamei a equipe da franqueadora, que responde aqui no grupo em até 4 horas úteis.`)); }
   const ctx = hits.map((h, i) => `[${i + 1}] ${h.title}${h.ref ? " (" + h.ref + ")" : ""}:\n${h.text}`).join("\n\n");
   let ans;
-  try { ans = await groqChat([{ role: "system", content: SYSTEM(unit.name) + `\n10. Você está num GRUPO de WhatsApp. ${first ? `Comece chamando a pessoa pelo primeiro nome (${first}).` : "Não chame a pessoa por nome (o nome do contato é o da unidade); cumprimente de forma neutra."}` }, { role: "user", content: `TRECHOS DOS MATERIAIS:\n${ctx}\n\nPERGUNTA${first ? " DE " + first.toUpperCase() : ""}:\n${t}` }], 900); }
+  try { ans = await groqChat([{ role: "system", content: SYSTEM(unit.name) + `\n10. Você está num GRUPO de WhatsApp. ${first ? `Comece com "${first}, " e já a resposta direta (ela já recebeu o aviso de que você está analisando; não cumprimente de novo).` : "Não chame a pessoa por nome nem cumprimente (ela já recebeu o aviso de que você está analisando); vá direto à resposta."}` }, { role: "user", content: `TRECHOS DOS MATERIAIS:\n${ctx}\n\nPERGUNTA${first ? " DE " + first.toUpperCase() : ""}:\n${t}` }], 900); }
   catch (e) { console.error("groq", e.message); await escalate(conv, who, g.jid, t, topic, "falha na IA (grupo)"); return say(H(`tive um problema para consultar os manuais agora. Já chamei a equipe da franqueadora.`)); }
+  if (teamSpoke(g.jid, started)) return; // a equipe respondeu enquanto a IA pensava
   if (!ans || /\[ENCAMINHAR\]/i.test(ans)) { run("update wa_conversations set not_found=not_found+1 where id=?", conv.id); await escalate(conv, who, g.jid, t, topic, "material não responde (grupo)"); return say(H(`os manuais não respondem isso com segurança. Já chamei a equipe da franqueadora, que responde aqui no grupo em até 4 horas úteis.`)); }
-  if (topic === "comercial" && /pre[çc]o|valor|desconto/i.test(t)) ans += "\n\n_Valores são referência e podem mudar conforme a análise do local._";
+  ans = tidy(ans); if (topic === "comercial" && /pre[çc]o|valor|desconto/i.test(t)) ans += "\n\n_Valores são referência e podem mudar conforme a análise do local._";
   return say(ans, srcList(hits));
 }
 route("GET", "/wa/groups", async (ctx) => {
@@ -506,7 +611,7 @@ route("POST", "/wa/test", async (ctx) => { // teste da resposta sem WhatsApp: si
   const hits = gather(q); if (!hits.length) return { answer: "(não encontrado nos materiais: seria encaminhado para a franqueadora)", sources: [] };
   const c = hits.map((h, i) => `[${i + 1}] ${h.title}${h.ref ? " (" + h.ref + ")" : ""}:\n${h.text}`).join("\n\n");
   const ans = await groqChat([{ role: "system", content: SYSTEM("de teste") }, { role: "user", content: `TRECHOS DOS MATERIAIS:\n${c}\n\nPERGUNTA DO FRANQUEADO:\n${q}` }], 900);
-  return { answer: ans, sources: srcList(hits) };
+  return { answer: tidy(ans), sources: srcList(hits) };
 });
 /* ---------- custos da IA ---------- */
 route("GET", "/ia/usage", async (ctx) => {
